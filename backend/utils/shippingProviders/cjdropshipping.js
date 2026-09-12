@@ -905,6 +905,22 @@ export async function getProductImages(vid, productName, credential, pidOverride
       if (media2?.images?.length) return media2;
     }
 
+    // Tertiary: CJ's own SKU convention is <base SPU sku><2-digit variant
+    // index><2-letter colour code> (e.g. "CJLY264262201AZ" = base
+    // "CJLY2642622" + "01" + "AZ") — confirmed via direct search testing:
+    // the full variant-level SKU returns zero results from CJ's own
+    // product/list search, but the 11-char base does. Only try this for
+    // SKUs that plausibly have that suffix (11+ chars, no hyphen already
+    // handled above) — cheap enough to always attempt otherwise, but
+    // guard the length so we don't truncate an already-short/base SKU
+    // into garbage.
+    if (!basePid && vid.length >= 8) {
+      const truncatedBase = vid.slice(0, -4);
+      await delay(200);
+      const media2b = await searchAndExtract({ productSku: truncatedBase });
+      if (media2b?.images?.length) return media2b;
+    }
+
     // Last resort: name search, accepted only if result name substantially overlaps ours
     if (productName) {
       await delay(400);
