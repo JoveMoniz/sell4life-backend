@@ -1165,6 +1165,67 @@ router.patch('/payouts/:id', async (req, res) => {
 });
 
 /* ======================================================
+   MANUAL PAYOUT (admin override, below the £20 minimum)
+   A vendor whose balance never reaches MIN_PAYOUT (e.g. a
+   casual seller with one £4.60 sale, nothing else) has no
+   self-service way to ever cash out — POST /vendor/payouts/
+   request hard-rejects anything under £20. This creates the
+   same kind of Payout record that route would, just without
+   that floor, so admin can push it through case by case; the
+   normal PATCH /payouts/:id above still does the actual
+   approve/reject + Stripe transfer afterwards.
+====================================================== */
+router.post('/payouts/manual', async (req, res) => {
+  try {
+    const { vendorId, note } = req.body;
+    if (!vendorId || !mongoose.Types.ObjectId.isValid(vendorId)) {
+      return res.status(400).json({ error: 'Invalid vendor ID' });
+    }
+
+    const vendor = await Vendor.findById(vendorId);
+    if (!vendor) return res.status(404).json({ error: 'Vendor not found' });
+
+    // Same HMRC compliance gate as the self-service route — this override is
+    // only for the £20 floor, not for skipping required tax-info collection.
+    if (vendor.reportingStatus === 'required' && !vendor.taxInfoCompletedAt) {
+      return res.status(403).json({
+        error: 'This vendor must submit their tax information for HMRC reporting before any payout can be processed.',
+        hmrcBlocked: true,
+      });
+    }
+
+    const existing = await Payout.findOne({ vendorId, status: 'requested' });
+    if (existing) {
+      return res.status(400).json({ error: 'A payout request is already pending for this vendor' });
+    }
+
+    const { pendingBalance, lifetimeReserveReleased } = await computeVendorBalance(vendorId);
+    if (pendingBalance <= 0) {
+      return res.status(400).json({ error: 'This vendor has no available balance to pay out' });
+    }
+
+    const reserveReleasedSinceLastPayout = Number(
+      Math.max(0, lifetimeReserveReleased - (vendor.cumulativeReserveReleased || 0)).toFixed(2)
+    );
+
+    const payout = await Payout.create({
+      vendorId,
+      amount: pendingBalance,
+      reserveReleasedSinceLastPayout,
+      note: note?.trim() || 'Manual payout created by admin (below the standard £20 minimum)',
+    });
+
+    vendor.cumulativeReserveReleased = lifetimeReserveReleased;
+    await vendor.save();
+
+    res.json({ success: true, payout });
+  } catch (err) {
+    console.error('Manual payout creation error:', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+/* ======================================================
    MANUALLY RUN THE AUTO-PAYOUT WORKER
    Runs the same eligibility-gated logic as the scheduled
    6-hourly job, on demand — useful for testing and for not
