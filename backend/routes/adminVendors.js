@@ -994,12 +994,49 @@ router.get('/financials', async (req, res) => {
 
 router.get('/payouts', async (req, res) => {
   try {
-    const { status = 'requested' } = req.query;
+    const { status = 'requested', q, period } = req.query;
     const VALID = ['requested', 'paid', 'rejected', 'all'];
     if (!VALID.includes(status)) return res.status(400).json({ error: 'Invalid status' });
+    const VALID_PERIODS = ['all', 'today', 'yesterday', 'week', 'month', 'quarter', 'rolling12', 'year'];
+    if (period && !VALID_PERIODS.includes(period)) return res.status(400).json({ error: 'Invalid period' });
 
     const filter = status === 'all' ? {} : { status };
 
+    // Date filter (by requestedAt — always set, unlike paidAt which is only
+    // on processed payouts) — same period definitions as /financials and
+    // /transactions, plus 'yesterday' (a closed [start, end) window; every
+    // other period is open-ended "since X").
+    if (period && period !== 'all') {
+      const now = new Date();
+      let periodStart = null;
+      let periodEnd = null;
+      if (period === 'today') {
+        periodStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      } else if (period === 'yesterday') {
+        periodStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+        periodEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      } else if (period === 'week') {
+        periodStart = new Date(now); periodStart.setDate(periodStart.getDate() - 7);
+      } else if (period === 'month') {
+        periodStart = new Date(now.getFullYear(), now.getMonth(), 1);
+      } else if (period === 'quarter') {
+        const qn = Math.floor(now.getMonth() / 3);
+        periodStart = new Date(now.getFullYear(), qn * 3, 1);
+      } else if (period === 'rolling12') {
+        periodStart = new Date(now); periodStart.setFullYear(periodStart.getFullYear() - 1);
+      } else if (period === 'year') {
+        periodStart = new Date(now.getFullYear(), 0, 1);
+      }
+      if (periodStart) {
+        filter.requestedAt = periodEnd ? { $gte: periodStart, $lt: periodEnd } : { $gte: periodStart };
+      }
+    }
+
+    // Search (store name / email / Stripe transfer reference) is applied
+    // in-app below rather than in the query, since it spans the populated
+    // vendor/user fields — fine at current scale; revisit with a proper
+    // $lookup aggregate if the payout history grows large enough that a
+    // 300-row page stops covering a meaningful search window.
     const payouts = await Payout.find(filter)
       .populate({
         path: 'vendorId',
@@ -1007,7 +1044,7 @@ router.get('/payouts', async (req, res) => {
         populate: { path: 'userId', select: 'email' },
       })
       .sort({ requestedAt: -1 })
-      .limit(100);
+      .limit(300);
 
     // For a still-'requested' payout (not yet transferred), show admins the
     // same display-only USD/etc. estimate the vendor sees on their own
@@ -1027,7 +1064,19 @@ router.get('/payouts', async (req, res) => {
       return obj;
     }));
 
-    res.json({ payouts: payoutsWithEstimate });
+    let result = payoutsWithEstimate;
+    if (q && q.trim()) {
+      const needle = q.trim().toLowerCase();
+      result = result.filter(p =>
+        (p.vendorId?.storeName || '').toLowerCase().includes(needle) ||
+        (p.vendorId?.storeSlug || '').toLowerCase().includes(needle) ||
+        (p.vendorId?.userId?.email || '').toLowerCase().includes(needle) ||
+        (p.reference || '').toLowerCase().includes(needle) ||
+        (p.stripeTransferId || '').toLowerCase().includes(needle)
+      );
+    }
+
+    res.json({ payouts: result });
   } catch (err) {
     console.error('Admin payouts list error:', err);
     res.status(500).json({ error: 'Server error' });
