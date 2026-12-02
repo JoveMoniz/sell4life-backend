@@ -26,19 +26,24 @@ function resolveImage(img) {
   return /^https?:\/\//i.test(img) ? img : IMAGE_BASE + img;
 }
 
-// Google Shopping only accepts 'new' | 'refurbished' | 'used' — our own
-// `condition` field has finer casual-seller grades, so collapse them down.
-// Unset/blank defaults to 'used' (the safe assumption for a marketplace of
-// independent sellers) rather than omitting the tag, which Google flags.
-function resolveCondition(condition) {
+// Google Shopping only accepts 'new' | 'refurbished' | 'used'. Our own
+// `condition` field only gets set by casual sellers grading a real
+// secondhand item — the bulk of the catalog is professional/enterprise
+// vendors' brand-new CJ dropship stock, which never has `condition` set at
+// all. So a blank condition means different things depending on who's
+// selling: brand new for a dropshipping vendor, secondhand for a casual
+// or refurbished one — collapsing every blank to 'used' would mislabel
+// almost the entire catalog.
+function resolveCondition(condition, vendorType) {
   if (condition === 'New') return 'new';
-  return 'used';
+  if (condition) return 'used'; // any other real casual grade (Good, Fair, etc.)
+  return vendorType === 'casual' || vendorType === 'refurbished' ? 'used' : 'new';
 }
 
 router.get('/merchant-feed.xml', async (req, res) => {
   try {
-    const approvedVendors = await Vendor.find({ status: 'approved' }).select('_id').lean();
-    const approvedVendorIds = new Set(approvedVendors.map((v) => String(v._id)));
+    const approvedVendors = await Vendor.find({ status: 'approved' }).select('_id type').lean();
+    const vendorTypeById = new Map(approvedVendors.map((v) => [String(v._id), v.type]));
 
     const products = await Product.find({
       active: true,
@@ -51,10 +56,12 @@ router.get('/merchant-feed.xml', async (req, res) => {
       .lean();
 
     const items = products
-      .filter((p) => p.slug && p.price > 0 && approvedVendorIds.has(String(p.vendor)))
+      .filter((p) => p.slug && p.price > 0 && vendorTypeById.has(String(p.vendor)))
       .map((p) => {
         const image = resolveImage((p.images || [])[0]);
         if (!image) return null; // Google rejects entries with no image at all
+
+        const vendorType = vendorTypeById.get(String(p.vendor));
 
         const description = (p.description || p.name || '')
           .replace(/<[^>]+>/g, '')
@@ -69,7 +76,7 @@ router.get('/merchant-feed.xml', async (req, res) => {
           `      <g:image_link>${escapeXml(image)}</g:image_link>`,
           `      <g:availability>in stock</g:availability>`,
           `      <g:price>${Number(p.price).toFixed(2)} GBP</g:price>`,
-          `      <g:condition>${resolveCondition(p.condition)}</g:condition>`,
+          `      <g:condition>${resolveCondition(p.condition, vendorType)}</g:condition>`,
           // No manufacturer brand/GTIN/MPN data exists for marketplace
           // listings — this tells Google that's expected, not missing data,
           // so the feed isn't penalised/rejected over it.
