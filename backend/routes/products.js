@@ -343,7 +343,7 @@ router.get('/', async (req, res) => {
       .select('-costPrice -supplier -supplierUrl')
       .populate({
         path: 'vendor',
-        select: 'storeName storeLogo',
+        select: 'storeName storeLogo type',
         populate: {
           path: 'userId',
           select: 'username',
