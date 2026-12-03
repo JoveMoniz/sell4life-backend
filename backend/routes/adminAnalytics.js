@@ -551,7 +551,7 @@ router.get('/funnel', async (req, res) => {
    diagnosed directly instead of guessed at from separate aggregate
    tables — /countries and /funnel can't be cross-referenced today.
 ====================================================== */
-const STAGE_ORDER = ['pageview', 'product_view', 'add_to_cart', 'checkout_start'];
+const STAGE_ORDER = ['pageview', 'product_view', 'add_to_cart', 'checkout_start', 'purchase'];
 
 router.get('/sessions', async (req, res) => {
   try {
