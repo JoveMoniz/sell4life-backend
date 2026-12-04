@@ -41,20 +41,26 @@ ${bodyHtml}
 </html>`;
 }
 
+// Returns { ok: true } or { ok: false, error } so a caller that actually
+// needs to know whether the send worked (e.g. an admin "resend" action) can
+// surface the real result, instead of every caller being fire-and-forget —
+// existing callers that ignore the return value are unaffected.
 export async function sendMail({ to, subject, html }) {
   const client = getClient();
-  if (!client) return;
+  if (!client) return { ok: false, error: 'Email not configured (no RESEND_API_KEY)' };
 
   try {
     const from = process.env.EMAIL_FROM || 'Sell4Life <noreply@sell4life.com>';
     const { error } = await client.emails.send({ from, to, subject, html: wrapEmailDocument(html) });
     if (error) {
       console.error('[email] Send failed:', error.message);
-    } else {
-      console.log('[email] Sent to:', to);
+      return { ok: false, error: error.message };
     }
+    console.log('[email] Sent to:', to);
+    return { ok: true };
   } catch (err) {
     console.error('[email] Exception:', err.message);
+    return { ok: false, error: err.message };
   }
 }
 

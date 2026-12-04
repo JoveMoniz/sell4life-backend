@@ -98,7 +98,9 @@ export async function processAutoPayouts() {
           storeName: vendor.storeName || 'Your Store',
           amount: payout.amount,
           reference: payout.reference,
-        }).catch(() => {});
+        }).then((r) => {
+          if (!r?.ok) console.error(`Auto payout ${payout._id} confirmation email failed:`, r?.error);
+        });
       }
     } catch (err) {
       console.error(`💥 Auto payout error for vendor ${vendor._id}:`, err.message);
