@@ -1149,17 +1149,68 @@ router.patch('/payouts/:id', async (req, res) => {
     }
     await payout.save();
 
+    let emailResult = null;
     if (status === 'paid') {
       const vendorEmail = payout.vendorId?.userId?.email;
       const storeName   = payout.vendorId?.storeName || 'Your Store';
       if (vendorEmail) {
-        mailPayoutProcessed({ to: vendorEmail, storeName, amount: payout.amount, reference: payout.reference }).catch(() => {});
+        emailResult = await mailPayoutProcessed({ to: vendorEmail, storeName, amount: payout.amount, reference: payout.reference });
+        if (!emailResult?.ok) console.error(`Payout ${payout._id} marked paid but confirmation email failed:`, emailResult?.error);
+      } else {
+        emailResult = { ok: false, error: 'Vendor has no account email on file' };
       }
     }
 
-    res.json({ success: true, payout });
+    res.json({ success: true, payout, emailSent: emailResult?.ok ?? null });
   } catch (err) {
     console.error('Admin payout update error:', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+/* ======================================================
+   RESEND PAYOUT CONFIRMATION EMAIL
+   For a payout already marked 'paid' where the original send
+   failed or is unconfirmed — re-sends the exact same email and
+   reports back whether it actually worked this time, rather
+   than silently firing-and-forgetting like the original send.
+====================================================== */
+router.post('/payouts/:id/resend-email', async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ error: 'Invalid payout ID' });
+    }
+
+    const payout = await Payout.findById(id).populate({
+      path: 'vendorId',
+      select: 'storeName userId',
+      populate: { path: 'userId', select: 'email' },
+    });
+    if (!payout) return res.status(404).json({ error: 'Payout not found' });
+    if (payout.status !== 'paid') {
+      return res.status(400).json({ error: 'Can only resend the email for a payout that has been marked paid' });
+    }
+
+    const vendorEmail = payout.vendorId?.userId?.email;
+    if (!vendorEmail) {
+      return res.status(400).json({ error: 'Vendor has no account email on file' });
+    }
+
+    const result = await mailPayoutProcessed({
+      to: vendorEmail,
+      storeName: payout.vendorId?.storeName || 'Your Store',
+      amount: payout.amount,
+      reference: payout.reference,
+    });
+
+    if (!result?.ok) {
+      return res.status(502).json({ error: result?.error || 'Email failed to send' });
+    }
+
+    res.json({ success: true, sentTo: vendorEmail });
+  } catch (err) {
+    console.error('Resend payout email error:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
