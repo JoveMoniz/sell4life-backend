@@ -1,5 +1,5 @@
 import { scheduleRefund, triggerItemRefund, holdItemForCjCancelDenied, finalizeCjCancelHold, abandonCjCancelHold, CJ_CANCEL_HOLD_HOURS } from '../utils/refundLogic.js';
-import { mailReturnStatusChange, mailOrderCancelled, mailCancellationReversed, mailCancelHeld } from '../utils/email.js';
+import { mailReturnStatusChange, mailOrderCancelled, mailCancellationReversed, mailCancelHeld, mailOrderConfirmation } from '../utils/email.js';
 import {
   canUpdateItemStatus,
   getDerivedOrderStatus,
@@ -486,6 +486,51 @@ router.post('/:id/items/:itemId/resend-shipped-notification', authMiddleware, ad
     res.json(result);
   } catch (err) {
     console.error('Resend shipped notification error:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+/* ======================================================
+   RESEND ORDER CONFIRMATION EMAIL
+   For any order whose confirmation never went out — originally
+   a real gap for guest checkouts (buyer.email only ever came
+   from a linked account, empty for a guest order) fixed at the
+   source now, but this backfills any order placed before that
+   fix. Re-sends the exact same email a fresh order gets.
+====================================================== */
+router.post('/:id/resend-confirmation-email', authMiddleware, adminMiddleware, async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid order id' });
+    }
+    const order = await Order.findById(req.params.id);
+    if (!order) return res.status(404).json({ error: 'Order not found' });
+
+    const buyerEmail = order.email || (await order.populate('user', 'email').then(o => o.user?.email).catch(() => null));
+    if (!buyerEmail) {
+      return res.status(400).json({ error: 'This order has no buyer email on file at all' });
+    }
+
+    const result = await mailOrderConfirmation({
+      to: buyerEmail,
+      orderRef: order.shortId || String(order._id).slice(-8).toUpperCase(),
+      items: (order.items || []).map(i => ({ name: i.name, qty: i.quantity, price: Number(i.price || 0) * Number(i.quantity || 1) })),
+      total: order.total,
+      currencySymbol: order.displayCurrencySymbol,
+      currencyRate: order.displayCurrencyRate,
+      shippingAddress: order.shippingAddress
+        ? [order.shippingAddress.name, order.shippingAddress.address1, order.shippingAddress.address2, order.shippingAddress.city, order.shippingAddress.county, order.shippingAddress.postcode]
+            .filter(Boolean).join(', ')
+        : '',
+    });
+
+    if (!result?.ok) {
+      return res.status(502).json({ error: result?.error || 'Email failed to send' });
+    }
+
+    res.json({ success: true, sentTo: buyerEmail });
+  } catch (err) {
+    console.error('Resend order confirmation error:', err);
     res.status(500).json({ error: err.message });
   }
 });
