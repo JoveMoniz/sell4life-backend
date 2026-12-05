@@ -78,10 +78,10 @@ async function processCjCancelHoldRetries(now) {
         // history entry — no need to duplicate it here.
         const { refundResult } = await finalizeCjCancelHold(order, item, null, 'CJ confirmed cancellation on automatic retry');
 
-        const buyer = await order.populate('user', 'email').then((o) => o.user).catch(() => null);
-        if (buyer?.email) {
+        const buyerEmail = order.email || (await order.populate('user', 'email').then((o) => o.user?.email).catch(() => null));
+        if (buyerEmail) {
           mailOrderCancelled({
-            to: buyer.email,
+            to: buyerEmail,
             orderRef: order.shortId || order._id,
             itemName: item.name,
             refundAmount: refundResult?.success ? refundResult.refundedAmount : null,

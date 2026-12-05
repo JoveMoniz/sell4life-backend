@@ -777,10 +777,10 @@ router.patch('/:id/items/:itemId/cancel', authMiddleware, adminMiddleware, async
       order.markModified('items');
       await order.save();
 
-      const buyer = await order.populate('user', 'email').then(o => o.user).catch(() => null);
-      if (buyer?.email) {
+      const buyerEmail = order.email || (await order.populate('user', 'email').then(o => o.user?.email).catch(() => null));
+      if (buyerEmail) {
         mailCancelHeld({
-          to: buyer.email,
+          to: buyerEmail,
           orderRef: order.shortId || order._id,
           itemName: item.name,
           holdHours: CJ_CANCEL_HOLD_HOURS,
@@ -879,10 +879,10 @@ router.patch('/:id/items/:itemId/retry-cj-cancel', authMiddleware, adminMiddlewa
 
       await order.save();
 
-      const buyer = await order.populate('user', 'email').then(o => o.user).catch(() => null);
-      if (buyer?.email) {
+      const buyerEmail = order.email || (await order.populate('user', 'email').then(o => o.user?.email).catch(() => null));
+      if (buyerEmail) {
         mailOrderCancelled({
-          to: buyer.email,
+          to: buyerEmail,
           orderRef: order.shortId || order._id,
           itemName: item.name,
           refundAmount: refundResult?.success ? refundResult.refundedAmount : null,
@@ -1133,17 +1133,17 @@ router.patch('/:id/status', authMiddleware, adminMiddleware, async (req, res) =>
     await order.save();
 
     if (status === 'Cancelled') {
-      const buyer = await order.populate('user', 'email').then(o => o.user).catch(() => null);
-      if (buyer?.email) {
+      const buyerEmail = order.email || (await order.populate('user', 'email').then(o => o.user?.email).catch(() => null));
+      if (buyerEmail) {
         if (anyHeld) {
           mailCancelHeld({
-            to: buyer.email,
+            to: buyerEmail,
             orderRef: order.shortId || order._id,
             holdHours: CJ_CANCEL_HOLD_HOURS,
           }).catch(() => {});
         } else {
           mailOrderCancelled({
-            to: buyer.email,
+            to: buyerEmail,
             orderRef: order.shortId || order._id,
             refundAmount: order.refundScheduledAt ? Number(order.total || 0) : null,
             refundImmediate: false,
@@ -1546,9 +1546,9 @@ router.patch('/:id/items/:itemId/approve-return', authMiddleware, adminMiddlewar
     await order.save();
 
     // Email buyer
-    const buyer = await order.populate('user', 'email').then(o => o.user).catch(() => null);
-    if (buyer?.email) {
-      mailReturnStatusChange({ to: buyer.email, orderRef: order.shortId || order._id, itemName: item.name, approved: true }).catch(() => {});
+    const buyerEmail = order.email || (await order.populate('user', 'email').then(o => o.user?.email).catch(() => null));
+    if (buyerEmail) {
+      mailReturnStatusChange({ to: buyerEmail, orderRef: order.shortId || order._id, itemName: item.name, approved: true }).catch(() => {});
     }
 
     res.json({ success: true, returnStatus: item.returnStatus });
@@ -1582,9 +1582,9 @@ router.patch('/:id/items/:itemId/reject-return', authMiddleware, adminMiddleware
     await order.save();
 
     // Email buyer
-    const buyer = await order.populate('user', 'email').then(o => o.user).catch(() => null);
-    if (buyer?.email) {
-      mailReturnStatusChange({ to: buyer.email, orderRef: order.shortId || order._id, itemName: item.name, approved: false, reason }).catch(() => {});
+    const buyerEmail = order.email || (await order.populate('user', 'email').then(o => o.user?.email).catch(() => null));
+    if (buyerEmail) {
+      mailReturnStatusChange({ to: buyerEmail, orderRef: order.shortId || order._id, itemName: item.name, approved: false, reason }).catch(() => {});
     }
 
     res.json({ success: true, returnStatus: item.returnStatus });
