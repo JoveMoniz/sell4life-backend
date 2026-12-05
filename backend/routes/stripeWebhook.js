@@ -429,16 +429,24 @@ router.post('/webhook', express.raw({ type: 'application/json' }), async (req, r
         }
       })();
 
-      // Fire emails (non-blocking)
+      // Fire emails (non-blocking) — buyer and each vendor's notification are
+      // deliberately independent try/catches now: this used to be one shared
+      // try block, so a failed/guest-order buyer lookup could silently abort
+      // the vendor-notification loop right after it, losing both emails for
+      // what looked like one small lookup issue.
       (async () => {
+        console.log('[email] Starting email dispatch for order:', order._id);
+
         try {
-          console.log('[email] Starting email dispatch for order:', order._id);
-          const User = (await import('../models/user.js')).default;
-          const buyer = await User.findById(userId).lean();
-          console.log('[email] Buyer found:', buyer ? buyer.email : 'NOT FOUND');
-          if (buyer?.email) {
+          // order.email is always populated at checkout (guest or logged-in
+          // buyer alike) — prefer it over User.findById(userId), which
+          // resolves to nothing for a guest order (no account exists) and
+          // previously left guest buyers with no confirmation email at all.
+          const buyerEmail = order.email || (userId ? (await User.findById(userId).lean())?.email : null);
+          console.log('[email] Buyer email resolved to:', buyerEmail || 'NOT FOUND');
+          if (buyerEmail) {
             await mailOrderConfirmation({
-              to: buyer.email,
+              to: buyerEmail,
               orderRef: order.shortId || String(order._id).slice(-8).toUpperCase(),
               items: items.map(i => ({ name: i.name, qty: i.quantity, price: i.subtotal })),
               total: order.total,
@@ -449,11 +457,15 @@ router.post('/webhook', express.raw({ type: 'application/json' }), async (req, r
                     .filter(Boolean).join(', ')
                 : '',
             });
-            console.log('[email] Buyer confirmation sent to:', buyer.email);
+            console.log('[email] Buyer confirmation sent to:', buyerEmail);
           }
+        } catch (buyerEmailErr) {
+          console.warn('[email] Buyer confirmation failed:', buyerEmailErr.message, buyerEmailErr.stack);
+        }
 
-          const vendorIds = [...new Set(items.map(i => String(i.vendorId)))];
-          for (const vid of vendorIds) {
+        const vendorIds = [...new Set(items.map(i => String(i.vendorId)))];
+        for (const vid of vendorIds) {
+          try {
             const vendor = await Vendor.findById(vid).populate('userId', 'email').lean();
             const vendorEmail = vendor?.userId?.email;
             console.log('[email] Vendor email for', vid, ':', vendorEmail || 'NOT FOUND');
@@ -467,9 +479,9 @@ router.post('/webhook', express.raw({ type: 'application/json' }), async (req, r
               });
               console.log('[email] Vendor notification sent to:', vendorEmail);
             }
+          } catch (vendorEmailErr) {
+            console.warn(`[email] Vendor notification failed for ${vid}:`, vendorEmailErr.message, vendorEmailErr.stack);
           }
-        } catch (emailErr) {
-          console.warn('[email] Order email failed:', emailErr.message, emailErr.stack);
         }
       })();
     }
