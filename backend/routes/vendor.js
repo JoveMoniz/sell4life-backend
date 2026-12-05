@@ -2670,10 +2670,10 @@ router.patch(
         order.markModified('items');
         await order.save();
 
-        const buyer = await order.populate('user', 'email').then(o => o.user).catch(() => null);
-        if (buyer?.email) {
+        const buyerEmail = order.email || (await order.populate('user', 'email').then(o => o.user?.email).catch(() => null));
+        if (buyerEmail) {
           mailCancelHeld({
-            to: buyer.email,
+            to: buyerEmail,
             orderRef: order.shortId || order._id,
             itemName: item.name,
             holdHours: CJ_CANCEL_HOLD_HOURS,
@@ -2776,10 +2776,10 @@ router.patch(
 
         await order.save();
 
-        const buyer = await order.populate('user', 'email').then(o => o.user).catch(() => null);
-        if (buyer?.email) {
+        const buyerEmail = order.email || (await order.populate('user', 'email').then(o => o.user?.email).catch(() => null));
+        if (buyerEmail) {
           mailOrderCancelled({
-            to: buyer.email,
+            to: buyerEmail,
             orderRef: order.shortId || order._id,
             itemName: item.name,
             refundAmount: refundResult?.success ? refundResult.refundedAmount : null,

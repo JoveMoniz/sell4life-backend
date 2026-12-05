@@ -593,11 +593,15 @@ router.post('/webhook', express.raw({ type: 'application/json' }), async (req, r
 
       await order.save();
 
-      // Email buyer refund confirmation
+      // Email buyer refund confirmation — order.email (always populated at
+      // checkout, guest or not) preferred over the linked user account,
+      // which is empty for a guest order and previously left guest buyers
+      // with no refund confirmation at all, same bug as the order-placed
+      // email fixed above.
       try {
-        const buyer = await order.populate('user', 'email').then(o => o.user);
-        if (buyer?.email) {
-          await mailRefundConfirmed({ to: buyer.email, orderRef: order.shortId || order._id, amount: refundedAmount });
+        const buyerEmail = order.email || (await order.populate('user', 'email').then(o => o.user?.email));
+        if (buyerEmail) {
+          await mailRefundConfirmed({ to: buyerEmail, orderRef: order.shortId || order._id, amount: refundedAmount });
         }
       } catch (emailErr) {
         console.warn('[email] Refund email failed:', emailErr.message);
