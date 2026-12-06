@@ -104,14 +104,19 @@ export async function notifyBuyerDelivered(order, item, vendor) {
   const result = { emailSent: false, emailError: null, messageSent: false, messageError: null };
 
   try {
-    const buyer = await User.findById(order.user).lean();
-    if (buyer?.email) {
-      await mailOrderDelivered({
-        to: buyer.email,
+    const buyerEmail = order.email || (await User.findById(order.user).lean())?.email;
+    if (buyerEmail) {
+      const sendResult = await mailOrderDelivered({
+        to: buyerEmail,
         orderRef: order.shortId || String(order._id).slice(-8).toUpperCase(),
         storeName: vendor.storeName,
       });
-      result.emailSent = true;
+      if (sendResult?.ok) {
+        result.emailSent = true;
+        item.deliveredEmailSentAt = new Date();
+      } else {
+        result.emailError = sendResult?.error || 'Send failed';
+      }
     } else {
       result.emailError = 'buyer has no email on file';
     }

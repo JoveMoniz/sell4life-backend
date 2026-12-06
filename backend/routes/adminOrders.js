@@ -361,29 +361,30 @@ router.post('/backfill-vendor-status', authMiddleware, adminMiddleware, async (r
 });
 
 /* ======================================================
-   ONE-OFF — BACKFILL MISSED "DELIVERED" NOTIFICATIONS
-   The buyer email + in-app message for a Delivered item only just started
-   firing — every item that reached Delivered before that fix shipped never
-   got one, and never will on its own (the notify call only fires on the
-   live Shipped -> Delivered transition, which has already happened for
-   these). Sends the same notifyBuyerDelivered() used by the live flow to
-   every currently-Delivered item once. Safe to run more than once IF no
-   new items reach Delivered between runs — it does not track which items
-   were already backfilled, so re-running after the live flow has since
-   notified some of them would double-message those. Remove once run.
+   BACKFILL MISSED "DELIVERED" NOTIFICATIONS
+   Targets only items that are Delivered but never got a confirmed email —
+   item.deliveredEmailSentAt is only stamped once notifyBuyerDelivered's
+   send actually succeeds, so this naturally skips every item the live
+   Shipped -> Delivered flow (or a previous run of this same backfill)
+   already notified correctly. Safe to run repeatedly any time — it only
+   ever touches items still missing the stamp, never re-sends to one
+   that already has it.
 ====================================================== */
 router.post('/backfill-delivered-notifications', authMiddleware, adminMiddleware, async (req, res) => {
   try {
     const { notifyBuyerDelivered } = await import('../jobs/cjOrderStatusSyncWorker.js');
-    const orders = await Order.find({ 'items.status': 'Delivered' });
+    const orders = await Order.find({
+      items: { $elemMatch: { status: 'Delivered', deliveredEmailSentAt: { $exists: false } } },
+    });
 
     let itemsChecked = 0;
     let notified = 0;
     const errors = [];
 
     for (const order of orders) {
+      let changed = false;
       for (const item of order.items) {
-        if (item.status !== 'Delivered') continue;
+        if (item.status !== 'Delivered' || item.deliveredEmailSentAt) continue;
         itemsChecked++;
         try {
           const vendor = await Vendor.findById(item.vendorId).lean();
@@ -392,6 +393,7 @@ router.post('/backfill-delivered-notifications', authMiddleware, adminMiddleware
             continue;
           }
           const result = await notifyBuyerDelivered(order, item, vendor);
+          if (result.emailSent) changed = true;
           if (result.emailSent || result.messageSent) notified++;
           if (result.emailError || result.messageError) {
             errors.push({
@@ -403,11 +405,68 @@ router.post('/backfill-delivered-notifications', authMiddleware, adminMiddleware
           errors.push({ orderId: String(order._id), itemId: String(item._id), error: err.message });
         }
       }
+      if (changed) {
+        order.markModified('items');
+        await order.save();
+      }
     }
 
     res.json({ itemsChecked, notified, errors });
   } catch (err) {
     console.error('Backfill delivered notifications error:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+/* ======================================================
+   RESEND DELIVERED NOTIFICATION (SPECIFIC ORDER)
+   Targeted single-order version of the backfill above — for when you
+   already know which order's buyer is missing it, rather than sweeping
+   the whole platform. Resends to every Delivered item on this order
+   that's missing the confirmed-sent stamp.
+====================================================== */
+router.post('/:id/resend-delivered-email', authMiddleware, adminMiddleware, async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid order id' });
+    }
+    const order = await Order.findById(req.params.id);
+    if (!order) return res.status(404).json({ error: 'Order not found' });
+
+    const { notifyBuyerDelivered } = await import('../jobs/cjOrderStatusSyncWorker.js');
+
+    const targets = order.items.filter((i) => i.status === 'Delivered' && !i.deliveredEmailSentAt);
+    if (!targets.length) {
+      const anyDelivered = order.items.some((i) => i.status === 'Delivered');
+      return res.status(400).json({
+        error: anyDelivered
+          ? 'Every Delivered item on this order already has a confirmed delivery email on file'
+          : 'No Delivered items on this order yet',
+      });
+    }
+
+    const results = [];
+    let changed = false;
+    for (const item of targets) {
+      try {
+        const vendor = await Vendor.findById(item.vendorId).lean();
+        if (!vendor) { results.push({ itemId: String(item._id), ok: false, error: 'Vendor not found' }); continue; }
+        const result = await notifyBuyerDelivered(order, item, vendor);
+        if (result.emailSent) changed = true;
+        results.push({ itemId: String(item._id), name: item.name, ok: !!result.emailSent, error: result.emailError });
+      } catch (err) {
+        results.push({ itemId: String(item._id), ok: false, error: err.message });
+      }
+    }
+
+    if (changed) {
+      order.markModified('items');
+      await order.save();
+    }
+
+    res.json({ success: true, items: results });
+  } catch (err) {
+    console.error('Resend delivered email error:', err);
     res.status(500).json({ error: err.message });
   }
 });
