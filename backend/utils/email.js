@@ -159,6 +159,30 @@ export function mailVendorCancelRequest({ to, storeName, orderRef, items }) {
   });
 }
 
+export function mailAdminDisputeOpened({ to, orderRef, orderId, amount, currency, reason, evidenceDueBy }) {
+  const deadline = evidenceDueBy
+    ? new Date(evidenceDueBy).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
+    : 'not provided by Stripe';
+
+  return sendMail({
+    to,
+    subject: `⚠ Dispute opened — ${orderRef}`,
+    html: `<div style="font-family:sans-serif;font-size:13px;max-width:560px;margin:0 auto;color:#111827">
+      ${logoHeader}
+      <p style="font-size:15px;font-weight:700;color:#b91c1c;margin:0 0 8px">A customer has disputed a charge</p>
+      <p style="margin:0 0 10px;color:#374151">Order <strong>${orderRef}</strong> — <strong>${(currency || 'GBP').toUpperCase()} ${Number(amount || 0).toFixed(2)}</strong></p>
+      <table width="100%" cellpadding="0" cellspacing="0" style="border-top:1px solid #e5e7eb;margin-top:10px;font-size:13px">
+        <tr><td style="padding:4px 0;color:#6b7280">Reason</td><td style="padding:4px 0" align="right">${reason || 'unknown'}</td></tr>
+        <tr><td style="padding:4px 0;color:#6b7280">Evidence due by</td><td style="padding:4px 0;font-weight:700;color:#b91c1c" align="right">${deadline}</td></tr>
+      </table>
+      <p style="margin:0 0 10px;color:#991b1b;font-size:12px">Missing the evidence deadline is an automatic loss of the dispute — submit evidence directly in the Stripe dashboard.</p>
+      <p style="margin-top:16px"><a href="${process.env.FRONTEND_URL || 'https://sell4life.com'}/account/admin/order-details.html?id=${orderId}" style="background:#0b6b6a;color:#fff;padding:7px 14px;border-radius:6px;text-decoration:none;font-size:13px">View Order</a></p>
+      <hr style="border:none;border-top:1px solid #e5e7eb;margin:20px 0">
+      <p style="font-size:11px;color:#9ca3af">Sell4Life Admin Alerts</p>
+    </div>`,
+  });
+}
+
 export function mailPayoutProcessed({ to, storeName, amount, reference }) {
   return sendMail({
     to,

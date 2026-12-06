@@ -2,7 +2,7 @@
 // SELL4LIFE – STRIPE WEBHOOK (HARDENED VERSION)
 // ======================================================
 import { pushUniqueHistory } from '../utils/historyLogic.js';
-import { mailOrderConfirmation, mailNewOrderVendor, mailRefundConfirmed } from '../utils/email.js';
+import { mailOrderConfirmation, mailNewOrderVendor, mailRefundConfirmed, mailAdminDisputeOpened } from '../utils/email.js';
 import express from 'express';
 import stripe from '../config/stripe.js';
 import Order from '../models/order.js';
@@ -641,6 +641,25 @@ router.post('/webhook', express.raw({ type: 'application/json' }), async (req, r
             pushUniqueHistory(order, 'Disputed', `Chargeback opened: ${dispute.reason}`);
             await order.save();
             console.log('⚠ Dispute recorded on order:', order._id);
+
+            try {
+              const admins = await User.find({ role: 'admin' }).select('email').lean();
+              const orderRef = order.shortId || String(order._id).slice(-8).toUpperCase();
+              for (const admin of admins) {
+                if (!admin.email) continue;
+                await mailAdminDisputeOpened({
+                  to: admin.email,
+                  orderRef,
+                  orderId: String(order._id),
+                  amount: dispute.amount / 100,
+                  currency: dispute.currency,
+                  reason: dispute.reason,
+                  evidenceDueBy: dispute.evidence_details?.due_by ? new Date(dispute.evidence_details.due_by * 1000) : null,
+                });
+              }
+            } catch (alertErr) {
+              console.warn('[email] Dispute admin alert failed:', alertErr.message);
+            }
           }
         }
       }

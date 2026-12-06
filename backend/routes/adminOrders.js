@@ -1893,4 +1893,47 @@ router.post('/:id/items/:itemId/fix-image', authMiddleware, adminMiddleware, asy
   }
 });
 
+/* ======================================================
+   DISPUTES — LIST (ADMIN)
+   Flattens every order.disputes[] entry across the platform into one
+   list, open ones first (soonest evidence deadline first), so a dispute
+   isn't only discoverable by opening the exact order it landed on.
+====================================================== */
+router.get('/disputes/list', authMiddleware, adminMiddleware, async (req, res) => {
+  try {
+    const orders = await Order.find({ 'disputes.0': { $exists: true } })
+      .select('shortId disputes email user')
+      .populate('user', 'email')
+      .lean();
+
+    const rows = [];
+    for (const order of orders) {
+      for (const d of order.disputes || []) {
+        rows.push({
+          orderId: String(order._id),
+          orderRef: order.shortId || String(order._id).slice(-8).toUpperCase(),
+          buyerEmail: order.email || order.user?.email || null,
+          stripeDisputeId: d.stripeDisputeId,
+          amount: d.amount,
+          currency: d.currency,
+          reason: d.reason,
+          status: d.status,
+          evidenceDueBy: d.evidenceDueBy,
+          createdAt: d.createdAt,
+          resolvedAt: d.resolvedAt || null,
+        });
+      }
+    }
+
+    const isOpen = (r) => !['won', 'lost'].includes(r.status);
+    const open = rows.filter(isOpen).sort((a, b) => new Date(a.evidenceDueBy || 0) - new Date(b.evidenceDueBy || 0));
+    const resolved = rows.filter((r) => !isOpen(r)).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+
+    res.json({ disputes: [...open, ...resolved] });
+  } catch (err) {
+    console.error('List disputes error:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 export default router;
