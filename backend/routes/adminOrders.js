@@ -1,5 +1,5 @@
 import { scheduleRefund, triggerItemRefund, holdItemForCjCancelDenied, finalizeCjCancelHold, abandonCjCancelHold, CJ_CANCEL_HOLD_HOURS } from '../utils/refundLogic.js';
-import { mailReturnStatusChange, mailOrderCancelled, mailCancellationReversed, mailCancelHeld, mailOrderConfirmation } from '../utils/email.js';
+import { mailReturnStatusChange, mailOrderCancelled, mailCancellationReversed, mailCancelHeld, mailOrderConfirmation, mailNewOrderVendor } from '../utils/email.js';
 import {
   canUpdateItemStatus,
   getDerivedOrderStatus,
@@ -496,7 +496,9 @@ router.post('/:id/items/:itemId/resend-shipped-notification', authMiddleware, ad
    a real gap for guest checkouts (buyer.email only ever came
    from a linked account, empty for a guest order) fixed at the
    source now, but this backfills any order placed before that
-   fix. Re-sends the exact same email a fresh order gets.
+   fix (or during the Resend domain-verification outage). Resends
+   BOTH sides of the original dispatch: the buyer confirmation and
+   every vendor's new-order notification — not just the buyer half.
 ====================================================== */
 router.post('/:id/resend-confirmation-email', authMiddleware, adminMiddleware, async (req, res) => {
   try {
@@ -506,29 +508,54 @@ router.post('/:id/resend-confirmation-email', authMiddleware, adminMiddleware, a
     const order = await Order.findById(req.params.id);
     if (!order) return res.status(404).json({ error: 'Order not found' });
 
+    const orderRef = order.shortId || String(order._id).slice(-8).toUpperCase();
     const buyerEmail = order.email || (await order.populate('user', 'email').then(o => o.user?.email).catch(() => null));
-    if (!buyerEmail) {
-      return res.status(400).json({ error: 'This order has no buyer email on file at all' });
+
+    let buyerResult = null;
+    if (buyerEmail) {
+      buyerResult = await mailOrderConfirmation({
+        to: buyerEmail,
+        orderRef,
+        items: (order.items || []).map(i => ({ name: i.name, qty: i.quantity, price: Number(i.price || 0) * Number(i.quantity || 1) })),
+        total: order.total,
+        currencySymbol: order.displayCurrencySymbol,
+        currencyRate: order.displayCurrencyRate,
+        shippingAddress: order.shippingAddress
+          ? [order.shippingAddress.name, order.shippingAddress.address1, order.shippingAddress.address2, order.shippingAddress.city, order.shippingAddress.county, order.shippingAddress.postcode]
+              .filter(Boolean).join(', ')
+          : '',
+      });
     }
 
-    const result = await mailOrderConfirmation({
-      to: buyerEmail,
-      orderRef: order.shortId || String(order._id).slice(-8).toUpperCase(),
-      items: (order.items || []).map(i => ({ name: i.name, qty: i.quantity, price: Number(i.price || 0) * Number(i.quantity || 1) })),
-      total: order.total,
-      currencySymbol: order.displayCurrencySymbol,
-      currencyRate: order.displayCurrencyRate,
-      shippingAddress: order.shippingAddress
-        ? [order.shippingAddress.name, order.shippingAddress.address1, order.shippingAddress.address2, order.shippingAddress.city, order.shippingAddress.county, order.shippingAddress.postcode]
-            .filter(Boolean).join(', ')
-        : '',
+    const vendorIds = [...new Set((order.items || []).map(i => String(i.vendorId)))];
+    const vendorResults = [];
+    for (const vid of vendorIds) {
+      try {
+        const vendor = await Vendor.findById(vid).populate('userId', 'email').lean();
+        const vendorEmail = vendor?.userId?.email;
+        if (!vendorEmail) continue;
+        const vendorItems = (order.items || []).filter(i => String(i.vendorId) === vid);
+        const r = await mailNewOrderVendor({
+          to: vendorEmail,
+          storeName: vendor.storeName || 'Your Store',
+          orderRef,
+          items: vendorItems.map(i => ({ name: i.name, qty: i.quantity })),
+        });
+        vendorResults.push({ vendorId: vid, email: vendorEmail, ok: !!r?.ok, error: r?.error });
+      } catch (vendorErr) {
+        vendorResults.push({ vendorId: vid, ok: false, error: vendorErr.message });
+      }
+    }
+
+    if (!buyerEmail && vendorResults.length === 0) {
+      return res.status(400).json({ error: 'This order has no buyer or vendor email on file at all' });
+    }
+
+    res.json({
+      success: true,
+      buyer: buyerEmail ? { to: buyerEmail, ok: !!buyerResult?.ok, error: buyerResult?.error } : { ok: false, error: 'No buyer email on file' },
+      vendors: vendorResults,
     });
-
-    if (!result?.ok) {
-      return res.status(502).json({ error: result?.error || 'Email failed to send' });
-    }
-
-    res.json({ success: true, sentTo: buyerEmail });
   } catch (err) {
     console.error('Resend order confirmation error:', err);
     res.status(500).json({ error: err.message });
