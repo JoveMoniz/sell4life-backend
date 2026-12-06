@@ -257,6 +257,25 @@ export function canRequestItemReturn(item) {
 // REFUND VALIDATION (ITEM LEVEL)
 // ======================================================
 
+// ======================================================
+// GOODWILL REFUND WINDOW
+// A goodwill refund (no return required) makes sense while there's still a
+// realistic chance of a dispute/chargeback (card networks generally allow
+// those up to ~120 days after the transaction) or a genuine late complaint —
+// after that it should stop being offered, so it doesn't sit there forever.
+// Measured from when the buyer actually received the item (deliveredAt),
+// falling back to the order date if the item was never marked delivered.
+// ======================================================
+
+export const GOODWILL_REFUND_WINDOW_DAYS = 180;
+
+export function isGoodwillRefundWindowOpen(order, item) {
+  const anchor = item?.deliveredAt || order?.createdAt;
+  if (!anchor) return true;
+  const ageMs = Date.now() - new Date(anchor).getTime();
+  return ageMs <= GOODWILL_REFUND_WINDOW_DAYS * 24 * 60 * 60 * 1000;
+}
+
 export function canRefundItem(item, { force = false } = {}) {
   if (!item) {
     return {

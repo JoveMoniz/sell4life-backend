@@ -13,6 +13,8 @@ import {
   getDerivedVendorStatus,
   getAllowedVendorActions,
   buildVendorAllowedActions,
+  isGoodwillRefundWindowOpen,
+  GOODWILL_REFUND_WINDOW_DAYS,
 } from '../utils/orderLogic.js';
 
 import {
@@ -2454,6 +2456,9 @@ router.post('/orders/:id/items/:itemId/goodwill-refund', authMiddleware, require
     }
     if (['requested', 'processing', 'scheduled'].includes(item.refundStatus)) {
       return res.status(400).json({ error: 'A refund is already requested or scheduled for this item' });
+    }
+    if (!isGoodwillRefundWindowOpen(order, item)) {
+      return res.status(400).json({ error: `Goodwill refunds are only available within ${GOODWILL_REFUND_WINDOW_DAYS} days of delivery` });
     }
 
     // A previous refund being 'processed' doesn't mean nothing's left —
