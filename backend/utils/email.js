@@ -183,6 +183,37 @@ export function mailAdminDisputeOpened({ to, orderRef, orderId, amount, currency
   });
 }
 
+export function mailVendorDisputeOpened({ to, storeName, orderRef }) {
+  return sendMail({
+    to,
+    subject: `A dispute was opened on order ${orderRef}`,
+    html: `<div style="font-family:sans-serif;font-size:13px;max-width:560px;margin:0 auto;color:#111827">
+      ${logoHeader}
+      <p style="font-size:15px;font-weight:700;color:#b45309;margin:0 0 8px">A buyer has disputed a charge</p>
+      <p style="margin:0 0 10px;color:#374151">The buyer on order <strong>${orderRef}</strong> (${storeName}) has opened a dispute with their bank. Sell4Life is handling the response on your behalf — no action is needed from you.</p>
+      <p style="margin:0 0 10px;color:#374151">Any amount owed to you from this order will be held until the dispute is resolved. If it's resolved in the buyer's favour, that amount will be deducted from your balance.</p>
+      <p style="margin:10px 0"><a href="/account/vendor/orders.html" style="background:#0b6b6a;color:#fff;padding:7px 14px;border-radius:6px;text-decoration:none;font-size:13px">View Order</a></p>
+      <hr style="border:none;border-top:1px solid #e5e7eb;margin:20px 0">
+      <p style="font-size:11px;color:#9ca3af">Sell4Life Vendor Notifications</p>
+    </div>`,
+  });
+}
+
+export function mailVendorDisputeResolved({ to, storeName, orderRef, won }) {
+  return sendMail({
+    to,
+    subject: `Dispute ${won ? 'resolved in your favour' : 'resolved against you'} — ${orderRef}`,
+    html: `<div style="font-family:sans-serif;font-size:13px;max-width:560px;margin:0 auto;color:#111827">
+      ${logoHeader}
+      <p style="font-size:15px;font-weight:700;color:${won ? '#0b6b6a' : '#b91c1c'};margin:0 0 8px">Dispute ${won ? 'won' : 'lost'} — ${storeName}</p>
+      <p style="margin:0 0 10px;color:#374151">The dispute on order <strong>${orderRef}</strong> has been resolved${won ? ' in your favour — the held funds remain in your balance as normal.' : '. The buyer\'s bank sided with them, so the disputed amount has been deducted from your balance.'}</p>
+      <p style="margin:10px 0"><a href="/account/vendor/orders.html" style="background:#0b6b6a;color:#fff;padding:7px 14px;border-radius:6px;text-decoration:none;font-size:13px">View Order</a></p>
+      <hr style="border:none;border-top:1px solid #e5e7eb;margin:20px 0">
+      <p style="font-size:11px;color:#9ca3af">Sell4Life Vendor Notifications</p>
+    </div>`,
+  });
+}
+
 export function mailPayoutProcessed({ to, storeName, amount, reference }) {
   return sendMail({
     to,

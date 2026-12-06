@@ -2,7 +2,7 @@
 // SELL4LIFE – STRIPE WEBHOOK (HARDENED VERSION)
 // ======================================================
 import { pushUniqueHistory } from '../utils/historyLogic.js';
-import { mailOrderConfirmation, mailNewOrderVendor, mailRefundConfirmed, mailAdminDisputeOpened } from '../utils/email.js';
+import { mailOrderConfirmation, mailNewOrderVendor, mailRefundConfirmed, mailAdminDisputeOpened, mailVendorDisputeOpened, mailVendorDisputeResolved } from '../utils/email.js';
 import express from 'express';
 import stripe from '../config/stripe.js';
 import Order from '../models/order.js';
@@ -642,9 +642,10 @@ router.post('/webhook', express.raw({ type: 'application/json' }), async (req, r
             await order.save();
             console.log('⚠ Dispute recorded on order:', order._id);
 
+            const orderRef = order.shortId || String(order._id).slice(-8).toUpperCase();
+
             try {
               const admins = await User.find({ role: 'admin' }).select('email').lean();
-              const orderRef = order.shortId || String(order._id).slice(-8).toUpperCase();
               for (const admin of admins) {
                 if (!admin.email) continue;
                 await mailAdminDisputeOpened({
@@ -659,6 +660,21 @@ router.post('/webhook', express.raw({ type: 'application/json' }), async (req, r
               }
             } catch (alertErr) {
               console.warn('[email] Dispute admin alert failed:', alertErr.message);
+            }
+
+            // Every vendor on the order is potentially affected — a dispute
+            // is on the whole charge, not one item, and vendorBalance.js
+            // already prorates a lost dispute's deduction across all of them.
+            try {
+              const vendorIds = [...new Set(order.items.map(i => String(i.vendorId)))];
+              for (const vid of vendorIds) {
+                const vendor = await Vendor.findById(vid).populate('userId', 'email').lean();
+                const vendorEmail = vendor?.userId?.email;
+                if (!vendorEmail) continue;
+                await mailVendorDisputeOpened({ to: vendorEmail, storeName: vendor.storeName || 'Your Store', orderRef });
+              }
+            } catch (vendorAlertErr) {
+              console.warn('[email] Dispute vendor alert failed:', vendorAlertErr.message);
             }
           }
         }
@@ -695,6 +711,21 @@ router.post('/webhook', express.raw({ type: 'application/json' }), async (req, r
 
             await order.save();
             console.log(`⚡ Dispute ${dispute.status} on order:`, order._id);
+
+            if (dispute.status === 'won' || dispute.status === 'lost') {
+              try {
+                const orderRef = order.shortId || String(order._id).slice(-8).toUpperCase();
+                const vendorIds = [...new Set(order.items.map(i => String(i.vendorId)))];
+                for (const vid of vendorIds) {
+                  const vendor = await Vendor.findById(vid).populate('userId', 'email').lean();
+                  const vendorEmail = vendor?.userId?.email;
+                  if (!vendorEmail) continue;
+                  await mailVendorDisputeResolved({ to: vendorEmail, storeName: vendor.storeName || 'Your Store', orderRef, won: dispute.status === 'won' });
+                }
+              } catch (vendorAlertErr) {
+                console.warn('[email] Dispute resolution vendor alert failed:', vendorAlertErr.message);
+              }
+            }
           }
         }
       }
