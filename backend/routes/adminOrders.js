@@ -1,5 +1,5 @@
 import { scheduleRefund, triggerItemRefund, holdItemForCjCancelDenied, finalizeCjCancelHold, abandonCjCancelHold, CJ_CANCEL_HOLD_HOURS } from '../utils/refundLogic.js';
-import { mailReturnStatusChange, mailOrderCancelled, mailCancellationReversed, mailCancelHeld, mailOrderConfirmation, mailNewOrderVendor } from '../utils/email.js';
+import { mailReturnStatusChange, mailOrderCancelled, mailCancellationReversed, mailCancelHeld, mailOrderConfirmation, mailNewOrderVendor, mailRefundConfirmed } from '../utils/email.js';
 import {
   canUpdateItemStatus,
   getDerivedOrderStatus,
@@ -558,6 +558,87 @@ router.post('/:id/resend-confirmation-email', authMiddleware, adminMiddleware, a
     });
   } catch (err) {
     console.error('Resend order confirmation error:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+/* ======================================================
+   RESEND CANCELLATION EMAIL
+   Only valid once the order is actually Cancelled. Re-derives which
+   version to send (held vs normal) from the order's current stored
+   state (item.cjCancelDenied) rather than replaying history, so it
+   works no matter which code path originally cancelled the order.
+====================================================== */
+router.post('/:id/resend-cancellation-email', authMiddleware, adminMiddleware, async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid order id' });
+    }
+    const order = await Order.findById(req.params.id);
+    if (!order) return res.status(404).json({ error: 'Order not found' });
+
+    if (order.status !== 'Cancelled') {
+      return res.status(400).json({ error: `Order is not Cancelled (current status: ${order.status})` });
+    }
+
+    const orderRef = order.shortId || String(order._id).slice(-8).toUpperCase();
+    const buyerEmail = order.email || (await order.populate('user', 'email').then(o => o.user?.email).catch(() => null));
+
+    if (!buyerEmail) {
+      return res.status(400).json({ error: 'No buyer email on file for this order' });
+    }
+
+    const anyHeld = (order.items || []).some((i) => i.cjCancelDenied);
+
+    let result;
+    if (anyHeld) {
+      result = await mailCancelHeld({ to: buyerEmail, orderRef, holdHours: CJ_CANCEL_HOLD_HOURS });
+    } else {
+      result = await mailOrderCancelled({
+        to: buyerEmail,
+        orderRef,
+        refundAmount: order.refundScheduledAt ? Number(order.total || 0) : null,
+        refundImmediate: false,
+      });
+    }
+
+    res.json({ success: true, buyer: { to: buyerEmail, ok: !!result?.ok, error: result?.error }, held: anyHeld });
+  } catch (err) {
+    console.error('Resend cancellation email error:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+/* ======================================================
+   RESEND REFUND CONFIRMATION EMAIL
+   Only valid once Stripe has actually confirmed a refund for this
+   order (order.refundAmount > 0) — mirrors the charge.refunded
+   webhook handler's buyer email exactly.
+====================================================== */
+router.post('/:id/resend-refund-email', authMiddleware, adminMiddleware, async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid order id' });
+    }
+    const order = await Order.findById(req.params.id);
+    if (!order) return res.status(404).json({ error: 'Order not found' });
+
+    if (!(Number(order.refundAmount || 0) > 0)) {
+      return res.status(400).json({ error: 'No confirmed refund on file for this order yet' });
+    }
+
+    const orderRef = order.shortId || String(order._id).slice(-8).toUpperCase();
+    const buyerEmail = order.email || (await order.populate('user', 'email').then(o => o.user?.email).catch(() => null));
+
+    if (!buyerEmail) {
+      return res.status(400).json({ error: 'No buyer email on file for this order' });
+    }
+
+    const result = await mailRefundConfirmed({ to: buyerEmail, orderRef, amount: Number(order.refundAmount || 0) });
+
+    res.json({ success: true, buyer: { to: buyerEmail, ok: !!result?.ok, error: result?.error } });
+  } catch (err) {
+    console.error('Resend refund email error:', err);
     res.status(500).json({ error: err.message });
   }
 });
