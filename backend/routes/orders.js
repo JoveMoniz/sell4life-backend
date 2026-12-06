@@ -16,6 +16,7 @@ import {
 } from '../utils/orderLogic.js';
 
 import { pushUniqueHistory } from '../utils/historyLogic.js';
+import { mailVendorCancelRequest } from '../utils/email.js';
 
 import { findOrderItem, validateReturnRequest, applyReturnRequest } from '../utils/returnLogic.js';
 
@@ -788,6 +789,30 @@ router.patch('/:id/request-cancel', authMiddleware, async (req, res) => {
 
     await order.save();
 
+    const orderRef = order.shortId || String(order._id).slice(-8).toUpperCase();
+    const vendorIds = [...new Set(
+      order.items
+        .filter((i) => i.status === 'Cancel Requested')
+        .map((i) => String(i.vendorId))
+    )];
+
+    for (const vid of vendorIds) {
+      try {
+        const vendor = await Vendor.findById(vid).populate('userId', 'email').lean();
+        const vendorEmail = vendor?.userId?.email;
+        if (!vendorEmail) continue;
+        const vendorItems = order.items.filter((i) => String(i.vendorId) === vid && i.status === 'Cancel Requested');
+        await mailVendorCancelRequest({
+          to: vendorEmail,
+          storeName: vendor.storeName || 'Your Store',
+          orderRef,
+          items: vendorItems.map((i) => ({ name: i.name, qty: i.quantity })),
+        });
+      } catch (vendorEmailErr) {
+        console.warn(`[email] Vendor cancel-request notification failed for ${vid}:`, vendorEmailErr.message);
+      }
+    }
+
     res.json(normalizeOrder(order));
   } catch (err) {
     console.error('REQUEST CANCEL ERROR:', err);
@@ -838,6 +863,22 @@ router.patch('/:id/items/:itemId/cancel-request', authMiddleware, async (req, re
     order.status = getDerivedOrderStatus(order);
 
     await order.save();
+
+    try {
+      const vendor = await Vendor.findById(item.vendorId).populate('userId', 'email').lean();
+      const vendorEmail = vendor?.userId?.email;
+      if (vendorEmail) {
+        await mailVendorCancelRequest({
+          to: vendorEmail,
+          storeName: vendor.storeName || 'Your Store',
+          orderRef: order.shortId || String(order._id).slice(-8).toUpperCase(),
+          items: [{ name: item.name, qty: item.quantity }],
+        });
+      }
+    } catch (vendorEmailErr) {
+      console.warn('[email] Vendor cancel-request notification failed:', vendorEmailErr.message);
+    }
+
     res.json(normalizeOrder(order));
   } catch (err) {
     console.error('ITEM CANCEL REQUEST ERROR:', err);
