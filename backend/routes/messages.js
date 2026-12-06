@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import mongoose from 'mongoose';
 import authMiddleware from '../middleware/authMiddleware.js';
+import adminMiddleware from '../middleware/adminMiddleware.js';
 import Conversation from '../models/conversation.js';
 import Product from '../models/product.js';
 import Vendor from '../models/vendor.js';
@@ -8,6 +9,48 @@ import User from '../models/user.js';
 import { mailNewMessage } from '../utils/email.js';
 
 const router = Router();
+
+// ── ADMIN: list conversations (read-only, for dispute review) ───────
+// GET /api/messages/admin/all?q=search
+// Two path segments, so this can't collide with the single-segment
+// /:id route further down regardless of registration order.
+router.get('/admin/all', authMiddleware, adminMiddleware, async (req, res) => {
+  try {
+    const q = (req.query.q || '').trim();
+    const filter = {};
+    if (q) {
+      const re = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+      filter.$or = [{ buyerName: re }, { vendorName: re }, { productName: re }];
+    }
+
+    const convos = await Conversation.find(filter)
+      .sort({ lastMessageAt: -1 })
+      .select('-messages')
+      .limit(200)
+      .lean();
+
+    res.json({ conversations: convos });
+  } catch (err) {
+    console.error('[messages] admin list error:', err);
+    res.status(500).json({ error: 'Server error.' });
+  }
+});
+
+// ── ADMIN: get a single conversation, full thread, no party-access check ──
+// GET /api/messages/admin/:id
+router.get('/admin/:id', authMiddleware, adminMiddleware, async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid conversation ID.' });
+    }
+    const convo = await Conversation.findById(req.params.id).lean();
+    if (!convo) return res.status(404).json({ error: 'Conversation not found.' });
+    res.json({ conversation: convo });
+  } catch (err) {
+    console.error('[messages] admin get error:', err);
+    res.status(500).json({ error: 'Server error.' });
+  }
+});
 
 // Resolve the vendor record for the current user (null if not a vendor)
 async function getMyVendor(userId) {
