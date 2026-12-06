@@ -248,6 +248,13 @@ const orderItemSchema = new mongoose.Schema({
   deliveredAt: Date,
   cancelledAt: Date,
 
+  // Set only once notifyBuyerDelivered's email actually succeeds — distinct
+  // from deliveredAt (which is set the moment the status changes, regardless
+  // of whether the email send that followed it worked). Lets the admin
+  // backfill tool find genuinely un-notified items instead of re-emailing
+  // every Delivered order on the platform.
+  deliveredEmailSentAt: Date,
+
   // What this item's status was right before an order-level cancel
   // overwrote it — lets admin's "Cancel Refund" genuinely undo the
   // cancellation (revert fulfillment) rather than just stopping the money.

@@ -2615,9 +2615,19 @@ const item = findOrderItem(order, itemId);
       if (status === 'Delivered') {
         // Reuse the same email + in-app message the CJ sync worker sends —
         // one source of truth for what "delivered" tells the buyer,
-        // regardless of whether a human or CJ triggered it.
+        // regardless of whether a human or CJ triggered it. Awaited (not
+        // fire-and-forget) so a successful send's deliveredEmailSentAt
+        // stamp — set on this same `item` subdoc — actually gets saved.
         const { notifyBuyerDelivered } = await import('../jobs/cjOrderStatusSyncWorker.js');
-        notifyBuyerDelivered(order, item, vendor).catch(e => console.error('Delivered notification error:', e.message));
+        try {
+          const notifyResult = await notifyBuyerDelivered(order, item, vendor);
+          if (notifyResult.emailSent) {
+            order.markModified('items');
+            await order.save();
+          }
+        } catch (e) {
+          console.error('Delivered notification error:', e.message);
+        }
       }
 
       res.json({ success: true });
