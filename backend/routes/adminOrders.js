@@ -577,8 +577,15 @@ router.post('/:id/resend-cancellation-email', authMiddleware, adminMiddleware, a
     const order = await Order.findById(req.params.id);
     if (!order) return res.status(404).json({ error: 'Order not found' });
 
-    if (order.status !== 'Cancelled') {
-      return res.status(400).json({ error: `Order is not Cancelled (current status: ${order.status})` });
+    // order.status is only ever persisted by the main status-update route
+    // (and only when getDerivedOrderStatus is recomputed there) — some
+    // admin actions (e.g. the per-item manual refund route) cancel/refund
+    // an order without ever touching it, leaving it stale. Every other
+    // admin page already works around this by deriving status live
+    // (see GET /:id), so do the same here instead of trusting the field.
+    const derivedStatus = getDerivedOrderStatus(order);
+    if (derivedStatus !== 'Cancelled') {
+      return res.status(400).json({ error: `Order is not Cancelled (current status: ${derivedStatus})` });
     }
 
     const orderRef = order.shortId || String(order._id).slice(-8).toUpperCase();
@@ -623,7 +630,15 @@ router.post('/:id/resend-refund-email', authMiddleware, adminMiddleware, async (
     const order = await Order.findById(req.params.id);
     if (!order) return res.status(404).json({ error: 'Order not found' });
 
-    if (!(Number(order.refundAmount || 0) > 0)) {
+    // order.refundAmount is only set by the Stripe charge.refunded webhook.
+    // The admin per-item manual refund route (POST /:id/items/:itemId/refund)
+    // refunds via Stripe directly and updates item.refundedAmount instead,
+    // never touching this field — so fall back to summing the items when
+    // the order-level field is empty.
+    const itemsRefundedTotal = (order.items || []).reduce((sum, i) => sum + Number(i.refundedAmount || 0), 0);
+    const totalRefunded = Number(order.refundAmount || 0) || itemsRefundedTotal;
+
+    if (!(totalRefunded > 0)) {
       return res.status(400).json({ error: 'No confirmed refund on file for this order yet' });
     }
 
@@ -634,7 +649,7 @@ router.post('/:id/resend-refund-email', authMiddleware, adminMiddleware, async (
       return res.status(400).json({ error: 'No buyer email on file for this order' });
     }
 
-    const result = await mailRefundConfirmed({ to: buyerEmail, orderRef, amount: Number(order.refundAmount || 0) });
+    const result = await mailRefundConfirmed({ to: buyerEmail, orderRef, amount: totalRefunded });
 
     res.json({ success: true, buyer: { to: buyerEmail, ok: !!result?.ok, error: result?.error } });
   } catch (err) {
