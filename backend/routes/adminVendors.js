@@ -9,6 +9,7 @@ import { checkUkShippingForAllProducts } from '../utils/cjProductSync.js';
 import { getShippingCostDiagnostic, debugCjVariantData } from '../utils/shippingProviders/cjdropshipping.js';
 import { decryptCredential } from '../utils/shippingProviders/registry.js';
 import { generateSlug } from './products.js';
+import { computeVendorOrderMetrics, bucketKeyFor } from '../utils/vendorOrderMetrics.js';
 
 import express from 'express';
 import mongoose from 'mongoose';
@@ -689,6 +690,136 @@ router.get('/:id/transactions', async (req, res) => {
     });
   } catch (err) {
     console.error('Admin vendor transactions error:', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+/* ======================================================
+   ADMIN DRILL-DOWN: VENDOR PERFORMANCE (orders/revenue over time +
+   top products) — same shape and math as /vendor/performance/* (via
+   computeVendorOrderMetrics + bucketKeyFor) so an admin looking at a
+   vendor's chart sees exactly what that vendor sees on their own
+   dashboard, just reached a different way (by vendor ID, not by token).
+====================================================== */
+
+function adminPerfPeriodStart(period) {
+  const now = new Date();
+  switch (period) {
+    case 'today':    return new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    case 'week':     { const d = new Date(now); d.setDate(d.getDate() - 7); return d; }
+    case 'month':    return new Date(now.getFullYear(), now.getMonth(), 1);
+    case 'quarter':  return new Date(now.getFullYear(), Math.floor(now.getMonth() / 3) * 3, 1);
+    case 'rolling12':{ const d = new Date(now); d.setFullYear(d.getFullYear() - 1); return d; }
+    case 'year':     return new Date(now.getFullYear(), 0, 1);
+    default:         return null;
+  }
+}
+
+router.get('/:id/performance/timeseries', async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ error: 'Invalid vendor ID' });
+    }
+    const vendor = await Vendor.findById(id);
+    if (!vendor) return res.status(404).json({ error: 'Vendor not found' });
+    const vendorId = vendor._id;
+
+    const VALID_PERIODS = ['today', 'week', 'month', 'quarter', 'rolling12', 'year'];
+    const period = req.query.period;
+    if (period && !VALID_PERIODS.includes(period)) {
+      return res.status(400).json({ error: 'Invalid period' });
+    }
+    const periodStart = adminPerfPeriodStart(period);
+    const granularity = period === 'today' ? 'hour' : 'day';
+
+    const orderFilter = { 'vendorOrders.vendorId': vendorId };
+    if (periodStart) orderFilter.createdAt = { $gte: periodStart };
+
+    const ordersRaw = await Order.find(orderFilter).sort({ createdAt: 1 });
+
+    const buckets = new Map();
+    const rangeStart = periodStart || (ordersRaw[0]?.createdAt ?? new Date());
+    const rangeEnd = new Date();
+    const stepMs = granularity === 'hour' ? 60 * 60 * 1000 : 24 * 60 * 60 * 1000;
+    for (let t = new Date(rangeStart).getTime(); t <= rangeEnd.getTime(); t += stepMs) {
+      const key = bucketKeyFor(new Date(t), granularity);
+      buckets.set(key, { bucket: key, orders: 0, unitsSold: 0, grossRevenue: 0, netRevenue: 0, refundedAmount: 0 });
+    }
+
+    ordersRaw.forEach((order) => {
+      const metrics = computeVendorOrderMetrics(order, vendorId);
+      if (!metrics) return;
+
+      const key = bucketKeyFor(order.createdAt, granularity);
+      let row = buckets.get(key);
+      if (!row) {
+        row = { bucket: key, orders: 0, unitsSold: 0, grossRevenue: 0, netRevenue: 0, refundedAmount: 0 };
+        buckets.set(key, row);
+      }
+
+      row.orders += 1;
+      row.unitsSold += metrics.unitsSold;
+      row.grossRevenue += metrics.grossRevenue;
+      row.refundedAmount += metrics.refundedAmount;
+      row.netRevenue += metrics.grossRevenue - metrics.refundedAmount;
+    });
+
+    const rows = Array.from(buckets.values()).sort((a, b) => a.bucket.localeCompare(b.bucket));
+    res.json({ rows, vendor: { storeName: vendor.storeName, storeSlug: vendor.storeSlug } });
+  } catch (err) {
+    console.error('Admin vendor performance timeseries error:', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.get('/:id/performance/top-products', async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ error: 'Invalid vendor ID' });
+    }
+    const vendor = await Vendor.findById(id);
+    if (!vendor) return res.status(404).json({ error: 'Vendor not found' });
+    const vendorId = vendor._id;
+
+    const VALID_PERIODS = ['today', 'week', 'month', 'quarter', 'rolling12', 'year'];
+    const period = req.query.period;
+    if (period && !VALID_PERIODS.includes(period)) {
+      return res.status(400).json({ error: 'Invalid period' });
+    }
+    const periodStart = adminPerfPeriodStart(period);
+
+    const orderFilter = { 'vendorOrders.vendorId': vendorId };
+    if (periodStart) orderFilter.createdAt = { $gte: periodStart };
+
+    const ordersRaw = await Order.find(orderFilter);
+
+    const products = new Map();
+    ordersRaw.forEach((order) => {
+      const metrics = computeVendorOrderMetrics(order, vendorId);
+      if (!metrics) return;
+
+      metrics.vendorItems.forEach((item) => {
+        if (!metrics.isPaid) return;
+        const key = String(item.productId || item.name || 'unknown');
+        let row = products.get(key);
+        if (!row) {
+          row = { productId: item.productId || null, name: item.name || 'Unknown product', unitsSold: 0, revenue: 0 };
+          products.set(key, row);
+        }
+        row.unitsSold += Number(item.quantity || 0);
+        row.revenue += Number(item.price || 0) * Number(item.quantity || 0);
+      });
+    });
+
+    const rows = Array.from(products.values())
+      .sort((a, b) => b.revenue - a.revenue)
+      .slice(0, 8);
+
+    res.json({ rows });
+  } catch (err) {
+    console.error('Admin vendor performance top-products error:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
