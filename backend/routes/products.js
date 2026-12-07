@@ -119,7 +119,7 @@ router.post('/', authMiddleware, requireApprovedVendor, tierFieldGuard, async (r
   try {
     const vendor = req.vendor;
 
-    const { name, description, shortDescription, bulletPoints, price, images, stock, category, subcategory, tags, shippingCost, shipIncluded, collectionOnly, shippingScope, shippingCountries, videoUrl, videoUrl2, videoUrl3, videoUrl4, videoUrl5, estDeliveryMinDays, estDeliveryMaxDays, active, freeReturns, supplier, supplierUrl, condition, acceptOffers, shippingOriginCountry } = req.body;
+    const { name, description, shortDescription, bulletPoints, price, images, stock, category, subcategory, tags, shippingCost, shipIncluded, collectionOnly, shippingScope, shippingCountries, videoUrl, videoUrl2, videoUrl3, videoUrl4, videoUrl5, estDeliveryMinDays, estDeliveryMaxDays, active, freeReturns, supplier, supplierUrl, condition, acceptOffers, shippingOriginCountry, itemLocation } = req.body;
 
     const VALID_SHIPPING_SCOPES = ['worldwide', 'uk', 'uk_eu', 'custom'];
 
@@ -212,6 +212,7 @@ router.post('/', authMiddleware, requireApprovedVendor, tierFieldGuard, async (r
       supplierUrl: supplierUrl || '',
       condition: condition || '',
       acceptOffers: !!acceptOffers,
+      itemLocation: typeof itemLocation === 'string' ? itemLocation.trim().slice(0, 60) : '',
       ...(resolvedOriginCountry ? { shippingOriginCountry: resolvedOriginCountry } : {}),
     });
 
@@ -640,6 +641,7 @@ router.patch('/:id', authMiddleware, requireApprovedVendor, tierFieldGuard, asyn
       'shippingCountries',
       'condition',
       'acceptOffers',
+      'itemLocation',
       'variants',
       'addOns',
       'videoUrl',
@@ -667,7 +669,9 @@ router.patch('/:id', authMiddleware, requireApprovedVendor, tierFieldGuard, asyn
     allowedFields.forEach((field) => {
       if (!(field in updates)) return;
 
-      if (field === 'variants') {
+      if (field === 'itemLocation') {
+        product.itemLocation = typeof updates.itemLocation === 'string' ? updates.itemLocation.trim().slice(0, 60) : '';
+      } else if (field === 'variants') {
         // The edit form never sends cjVid back (it's not a vendor-editable
         // field), so a plain overwrite here would silently erase CJ's
         // internal variant id on every save — breaking CJ auto-ordering

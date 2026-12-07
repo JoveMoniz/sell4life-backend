@@ -134,6 +134,17 @@ const productSchema = new mongoose.Schema(
       default: 'CN',
     },
 
+    // Free-text general area/town (e.g. "East London", "Manchester") the
+    // vendor sets for buyer trust/local-pickup context — deliberately not
+    // an exact address, and unrelated to shippingOriginCountry above (which
+    // drives freight/customs logic, not shown to buyers as-is).
+    itemLocation: {
+      type: String,
+      default: '',
+      trim: true,
+      maxlength: 60,
+    },
+
     // Buyer must collect in person — distinct from shippingCost:0, which
     // means the seller ships it themselves at no charge. Both look like
     // "£0.00" on shippingCost alone, so this needs its own flag.
