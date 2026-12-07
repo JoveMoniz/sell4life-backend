@@ -421,6 +421,54 @@ router.post('/backfill-delivered-notifications', authMiddleware, adminMiddleware
 });
 
 /* ======================================================
+   BACKFILL SHIPPING ORIGIN (CASUAL/REFURBISHED)
+   One-time maintenance route: casual/refurbished products created before
+   products.js started defaulting shippingOriginCountry to the vendor's own
+   country were stuck on the schema's old 'CN' default (meant for
+   not-yet-CJ-synced dropship products) — showing "Ships from: China" on a
+   vendor's own local item. Only touches products that are still at the
+   untouched default AND have no supplier link of any kind (never CJ-synced,
+   so there's no real China origin being overwritten here by mistake).
+   Safe to re-run: already-corrected products no longer match the filter.
+====================================================== */
+router.post('/backfill-shipping-origin', authMiddleware, adminMiddleware, async (req, res) => {
+  try {
+    const vendors = await Vendor.find({
+      type: { $in: ['casual', 'refurbished'] },
+      country: { $ne: null },
+    }).select('_id country').lean();
+
+    let productsChecked = 0, updated = 0;
+    const errors = [];
+
+    for (const vendor of vendors) {
+      try {
+        const result = await Product.updateMany(
+          {
+            vendor: vendor._id,
+            shippingOriginCountry: 'CN',
+            supplier: { $in: ['', null] },
+            supplierUrl: { $in: ['', null] },
+            'variants.supplierVariantRef': { $exists: false },
+            'variants.sku': { $exists: false },
+          },
+          { $set: { shippingOriginCountry: vendor.country } }
+        );
+        productsChecked += result.matchedCount || 0;
+        updated += result.modifiedCount || 0;
+      } catch (err) {
+        errors.push({ vendorId: String(vendor._id), error: err.message });
+      }
+    }
+
+    res.json({ vendorsChecked: vendors.length, productsChecked, updated, errors });
+  } catch (err) {
+    console.error('Backfill shipping origin error:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+/* ======================================================
    RESEND DELIVERED NOTIFICATION (SPECIFIC ORDER)
    Targeted single-order version of the backfill above — for when you
    already know which order's buyer is missing it, rather than sweeping
