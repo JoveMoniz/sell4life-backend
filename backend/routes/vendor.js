@@ -30,7 +30,7 @@ import {
 
 import { pushUniqueHistory, pushItemHistory } from '../utils/historyLogic.js';
 import { scheduleRefund, triggerItemRefund, holdItemForCjCancelDenied, finalizeCjCancelHold, abandonCjCancelHold, CJ_CANCEL_HOLD_HOURS } from '../utils/refundLogic.js';
-import { computeVendorOrderMetrics } from '../utils/vendorOrderMetrics.js';
+import { computeVendorOrderMetrics, bucketKeyFor } from '../utils/vendorOrderMetrics.js';
 
 import User from '../models/user.js';
 import Product from '../models/product.js';
@@ -320,11 +320,6 @@ router.get('/dashboard', authMiddleware, requireVendor, async (req, res) => {
    agree with the dashboard's stat cards for the same period.
 ====================================================== */
 
-function performanceBucketKey(date, granularity) {
-  const iso = date.toISOString();
-  return granularity === 'hour' ? iso.slice(0, 13) + ':00' : iso.slice(0, 10);
-}
-
 router.get('/performance/timeseries', authMiddleware, requireVendor, async (req, res) => {
   try {
     const vendor = req.vendor;
@@ -350,8 +345,8 @@ router.get('/performance/timeseries', authMiddleware, requireVendor, async (req,
     const rangeEnd = new Date();
     const stepMs = granularity === 'hour' ? 60 * 60 * 1000 : 24 * 60 * 60 * 1000;
     for (let t = new Date(rangeStart).getTime(); t <= rangeEnd.getTime(); t += stepMs) {
-      buckets.set(performanceBucketKey(new Date(t), granularity), {
-        bucket: performanceBucketKey(new Date(t), granularity),
+      buckets.set(bucketKeyFor(new Date(t), granularity), {
+        bucket: bucketKeyFor(new Date(t), granularity),
         orders: 0, unitsSold: 0, grossRevenue: 0, netRevenue: 0, refundedAmount: 0,
       });
     }
@@ -360,7 +355,7 @@ router.get('/performance/timeseries', authMiddleware, requireVendor, async (req,
       const metrics = computeVendorOrderMetrics(order, vendorId);
       if (!metrics) return;
 
-      const key = performanceBucketKey(order.createdAt, granularity);
+      const key = bucketKeyFor(order.createdAt, granularity);
       let row = buckets.get(key);
       if (!row) {
         row = { bucket: key, orders: 0, unitsSold: 0, grossRevenue: 0, netRevenue: 0, refundedAmount: 0 };

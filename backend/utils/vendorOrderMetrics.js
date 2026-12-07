@@ -5,6 +5,13 @@
 
 const ACTIVE_ITEM_STATES = new Set(['Pending', 'Processing', 'Shipped', 'Cancel Requested']);
 
+// Shared by /vendor/performance/timeseries and /admin/vendors/:id/performance/timeseries
+// so a vendor's own chart and the admin drill-down bucket identically.
+export function bucketKeyFor(date, granularity) {
+  const iso = new Date(date).toISOString();
+  return granularity === 'hour' ? iso.slice(0, 13) + ':00' : iso.slice(0, 10);
+}
+
 export function computeVendorOrderMetrics(order, vendorId) {
   const vendorOrder = order.vendorOrders.find((vo) => String(vo.vendorId) === String(vendorId));
   if (!vendorOrder) return null;
