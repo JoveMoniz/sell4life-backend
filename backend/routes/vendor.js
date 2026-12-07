@@ -30,6 +30,7 @@ import {
 
 import { pushUniqueHistory, pushItemHistory } from '../utils/historyLogic.js';
 import { scheduleRefund, triggerItemRefund, holdItemForCjCancelDenied, finalizeCjCancelHold, abandonCjCancelHold, CJ_CANCEL_HOLD_HOURS } from '../utils/refundLogic.js';
+import { computeVendorOrderMetrics } from '../utils/vendorOrderMetrics.js';
 
 import User from '../models/user.js';
 import Product from '../models/product.js';
@@ -259,74 +260,24 @@ router.get('/dashboard', authMiddleware, requireVendor, async (req, res) => {
     let revenueLoss = 0;
 
     ordersRaw.forEach((order) => {
-      const vendorOrder = order.vendorOrders.find((vo) => String(vo.vendorId) === String(vendorId));
-
-      if (!vendorOrder) return;
+      const metrics = computeVendorOrderMetrics(order, vendorId);
+      if (!metrics) return;
 
       totalOrders++;
-
-      const paymentStatus = (order.paymentStatus || '').toLowerCase();
-
-      // Sum only items that were actually cancelled or returned for this vendor
-      const vendorItems = (order.items || []).filter(
-        item => String(item.vendorId) === String(vendorId)
-      );
-
-      // Gross revenue = original full item prices × quantities (before any deductions)
-      const itemsTotal = vendorItems.reduce(
-        (sum, item) => sum + Number(item.price || 0) * Number(item.quantity || 0), 0
-      );
 
       // Classify active vs completed by item states directly:
       // - active: any item still in a progressing state (or no status set yet)
       // - completed: all items finalized AND at least one was delivered
       // - cancelled: all items cancelled — counts in neither bucket
-      const ACTIVE_ITEM_STATES = new Set(['Pending', 'Processing', 'Shipped', 'Cancel Requested']);
-      const hasActiveItems = vendorItems.some(
-        item => !item.status || ACTIVE_ITEM_STATES.has(item.status)
-      );
-      const hasDeliveredItems = vendorItems.some(item => item.status === 'Delivered');
-
-      if (hasActiveItems) {
+      if (metrics.hasActiveItems) {
         activeOrders++;
-      } else if (hasDeliveredItems) {
+      } else if (metrics.hasDeliveredItems) {
         completedOrders++;
       }
 
-      const isPaid =
-        paymentStatus === 'paid' ||
-        paymentStatus === 'refunded' ||
-        paymentStatus === 'refund_scheduled' ||
-        paymentStatus === 'partially_refunded';
-
-      if (isPaid) {
-        grossRevenue += itemsTotal;
-      }
-      let actualRefunded = 0;
-      vendorItems.forEach(item => {
-        const price = Number(item.price || 0);
-        let qty = 0;
-        let amount = 0;
-
-        if (item.status === 'Cancelled') {
-          qty    = Number(item.quantity || 0);
-          amount = price * qty;
-        } else {
-          if (Number(item.refundedQuantity) > 0) {
-            qty    = Number(item.refundedQuantity);
-            amount = Number(item.refundedAmount) || price * qty;
-          } else if (Number(item.returnQuantity) > 0) {
-            qty    = Number(item.returnQuantity);
-            amount = price * qty;
-          }
-          // returnApprovedQuantity excluded — return approved but not yet
-          // received, so no money has moved yet.
-        }
-
-        actualRefunded += amount;
-        refundedItems  += qty;
-      });
-      revenueLoss += actualRefunded;
+      grossRevenue += metrics.grossRevenue;
+      refundedItems += metrics.refundedQuantity;
+      revenueLoss += metrics.refundedAmount;
     });
 
     const netRevenue = grossRevenue - revenueLoss;
@@ -359,6 +310,128 @@ router.get('/dashboard', authMiddleware, requireVendor, async (req, res) => {
     res.status(500).json({
       error: 'Server error',
     });
+  }
+});
+
+/* ======================================================
+   PERFORMANCE — orders/revenue over time + top products
+   Reuses the exact same order set + per-vendor classification as
+   /dashboard (via computeVendorOrderMetrics) so the chart totals always
+   agree with the dashboard's stat cards for the same period.
+====================================================== */
+
+function performanceBucketKey(date, granularity) {
+  const iso = date.toISOString();
+  return granularity === 'hour' ? iso.slice(0, 13) + ':00' : iso.slice(0, 10);
+}
+
+router.get('/performance/timeseries', authMiddleware, requireVendor, async (req, res) => {
+  try {
+    const vendor = req.vendor;
+    const vendorId = vendor._id;
+
+    const VALID_PERIODS = ['today', 'week', 'month', 'quarter', 'rolling12', 'year'];
+    const period = req.query.period;
+    if (period && !VALID_PERIODS.includes(period)) {
+      return res.status(400).json({ error: 'Invalid period' });
+    }
+    const periodStart = getPeriodStart(period);
+    const granularity = period === 'today' ? 'hour' : 'day';
+
+    const orderFilter = { 'vendorOrders.vendorId': vendorId };
+    if (periodStart) orderFilter.createdAt = { $gte: periodStart };
+
+    const ordersRaw = await Order.find(orderFilter).sort({ createdAt: 1 });
+
+    const buckets = new Map();
+    // Zero-fill every bucket across the range so a low-order-volume store
+    // doesn't get a chart with huge, misleading gaps between data points.
+    const rangeStart = periodStart || (ordersRaw[0]?.createdAt ?? new Date());
+    const rangeEnd = new Date();
+    const stepMs = granularity === 'hour' ? 60 * 60 * 1000 : 24 * 60 * 60 * 1000;
+    for (let t = new Date(rangeStart).getTime(); t <= rangeEnd.getTime(); t += stepMs) {
+      buckets.set(performanceBucketKey(new Date(t), granularity), {
+        bucket: performanceBucketKey(new Date(t), granularity),
+        orders: 0, unitsSold: 0, grossRevenue: 0, netRevenue: 0, refundedAmount: 0,
+      });
+    }
+
+    ordersRaw.forEach((order) => {
+      const metrics = computeVendorOrderMetrics(order, vendorId);
+      if (!metrics) return;
+
+      const key = performanceBucketKey(order.createdAt, granularity);
+      let row = buckets.get(key);
+      if (!row) {
+        row = { bucket: key, orders: 0, unitsSold: 0, grossRevenue: 0, netRevenue: 0, refundedAmount: 0 };
+        buckets.set(key, row);
+      }
+
+      row.orders += 1;
+      row.unitsSold += metrics.unitsSold;
+      row.grossRevenue += metrics.grossRevenue;
+      row.refundedAmount += metrics.refundedAmount;
+      row.netRevenue += metrics.grossRevenue - metrics.refundedAmount;
+    });
+
+    const rows = Array.from(buckets.values()).sort((a, b) => a.bucket.localeCompare(b.bucket));
+
+    const { currency: dispCurrency, rate: dispRate, symbol: dispSymbol } = await resolvePayoutCurrency(vendor.country);
+    const displayCurrency = dispCurrency !== 'GBP' ? { currency: dispCurrency, rate: dispRate, symbol: dispSymbol } : null;
+
+    res.json({ rows, displayCurrency });
+  } catch (err) {
+    console.error('Vendor performance timeseries error:', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.get('/performance/top-products', authMiddleware, requireVendor, async (req, res) => {
+  try {
+    const vendor = req.vendor;
+    const vendorId = vendor._id;
+
+    const VALID_PERIODS = ['today', 'week', 'month', 'quarter', 'rolling12', 'year'];
+    const period = req.query.period;
+    if (period && !VALID_PERIODS.includes(period)) {
+      return res.status(400).json({ error: 'Invalid period' });
+    }
+    const periodStart = getPeriodStart(period);
+
+    const orderFilter = { 'vendorOrders.vendorId': vendorId };
+    if (periodStart) orderFilter.createdAt = { $gte: periodStart };
+
+    const ordersRaw = await Order.find(orderFilter);
+
+    const products = new Map();
+    ordersRaw.forEach((order) => {
+      const metrics = computeVendorOrderMetrics(order, vendorId);
+      if (!metrics) return;
+
+      metrics.vendorItems.forEach((item) => {
+        if (!metrics.isPaid) return;
+        const key = String(item.productId || item.name || 'unknown');
+        let row = products.get(key);
+        if (!row) {
+          row = { productId: item.productId || null, name: item.name || 'Unknown product', unitsSold: 0, revenue: 0 };
+          products.set(key, row);
+        }
+        row.unitsSold += Number(item.quantity || 0);
+        row.revenue += Number(item.price || 0) * Number(item.quantity || 0);
+      });
+    });
+
+    const rows = Array.from(products.values())
+      .sort((a, b) => b.revenue - a.revenue)
+      .slice(0, 8);
+
+    const { currency: dispCurrency, rate: dispRate, symbol: dispSymbol } = await resolvePayoutCurrency(vendor.country);
+    const displayCurrency = dispCurrency !== 'GBP' ? { currency: dispCurrency, rate: dispRate, symbol: dispSymbol } : null;
+
+    res.json({ rows, displayCurrency });
+  } catch (err) {
+    console.error('Vendor performance top-products error:', err);
+    res.status(500).json({ error: 'Server error' });
   }
 });
 
