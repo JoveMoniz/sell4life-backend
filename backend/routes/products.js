@@ -119,9 +119,22 @@ router.post('/', authMiddleware, requireApprovedVendor, tierFieldGuard, async (r
   try {
     const vendor = req.vendor;
 
-    const { name, description, shortDescription, bulletPoints, price, images, stock, category, subcategory, tags, shippingCost, shipIncluded, collectionOnly, shippingScope, shippingCountries, videoUrl, videoUrl2, videoUrl3, videoUrl4, videoUrl5, estDeliveryMinDays, estDeliveryMaxDays, active, freeReturns, supplier, supplierUrl, condition, acceptOffers } = req.body;
+    const { name, description, shortDescription, bulletPoints, price, images, stock, category, subcategory, tags, shippingCost, shipIncluded, collectionOnly, shippingScope, shippingCountries, videoUrl, videoUrl2, videoUrl3, videoUrl4, videoUrl5, estDeliveryMinDays, estDeliveryMaxDays, active, freeReturns, supplier, supplierUrl, condition, acceptOffers, shippingOriginCountry } = req.body;
 
     const VALID_SHIPPING_SCOPES = ['worldwide', 'uk', 'uk_eu', 'custom'];
+
+    // Casual/refurbished vendors ship their own stock directly — there's no
+    // CJ sync to auto-detect a real warehouse for them, so the schema's
+    // 'CN' default (meant for not-yet-synced CJ dropship products) was
+    // silently showing "Ships from: China" on a vendor's own local UK item.
+    // Professional/enterprise are left alone here: their real origin is
+    // set by the CJ sync flow (utils/cjProductSync.js), not this route.
+    let resolvedOriginCountry;
+    if (!['professional', 'enterprise'].includes(vendor.type)) {
+      resolvedOriginCountry = /^[A-Za-z]{2}$/.test(shippingOriginCountry || '')
+        ? shippingOriginCountry.toUpperCase()
+        : (vendor.country || 'GB');
+    }
 
     if (!name?.trim()) {
       return res.status(400).json({
@@ -199,6 +212,7 @@ router.post('/', authMiddleware, requireApprovedVendor, tierFieldGuard, async (r
       supplierUrl: supplierUrl || '',
       condition: condition || '',
       acceptOffers: !!acceptOffers,
+      ...(resolvedOriginCountry ? { shippingOriginCountry: resolvedOriginCountry } : {}),
     });
 
     res.status(201).json(product);
@@ -672,6 +686,17 @@ router.patch('/:id', authMiddleware, requireApprovedVendor, tierFieldGuard, asyn
         product[field] = updates[field];
       }
     });
+
+    // Same reasoning as the create route: only casual/refurbished vendors
+    // (who ship their own stock, with no CJ sync to auto-detect a real
+    // warehouse) can set this directly — professional/enterprise origin is
+    // managed by the CJ sync flow instead.
+    if ('shippingOriginCountry' in updates
+      && !['professional', 'enterprise'].includes(vendor.type)
+      && /^[A-Za-z]{2}$/.test(updates.shippingOriginCountry || '')
+    ) {
+      product.shippingOriginCountry = updates.shippingOriginCountry.toUpperCase();
+    }
 
     // A Draft product going live for the first time (or going live again
     // after being unpublished) should read as newly published, not as
