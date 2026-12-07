@@ -102,7 +102,7 @@ export function generateSlug(text) {
 ====================================================== */
 
 const tierFieldGuard = stripTierFields({
-  variants:           'professional',
+  variants:           'refurbished',
   addOns:             'professional',
   seoTitle:           'professional',
   seoDescription:     'professional',
