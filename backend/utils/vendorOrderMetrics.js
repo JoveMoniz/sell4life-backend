@@ -22,18 +22,24 @@ export function granularityForPeriod(period) {
   return 'day';
 }
 
-// Zero-fills every bucket across [rangeStart, rangeEnd] so a low-order-volume
-// store gets a continuous, honest timeline instead of gaps. A fixed
+// Zero-fills every bucket across [rangeStart, rangeEnd] so a low-volume
+// period gets a continuous, honest timeline instead of gaps. A fixed
 // millisecond step breaks for 'month' (months aren't a fixed length), so
 // that case walks via setMonth/setDate instead.
-export function walkBuckets(rangeStart, rangeEnd, granularity) {
+//
+// `makeRow` builds the zero-value fields for a bucket — defaults to the
+// order-metrics shape used by the vendor/admin Performance charts, but any
+// caller bucketing a different kind of time-series (e.g. admin Analytics'
+// visits/page views) can pass its own shape instead of duplicating this
+// walk logic — see [[feedback_centralize_shared_logic]].
+export function walkBuckets(rangeStart, rangeEnd, granularity, makeRow = () => ({ orders: 0, unitsSold: 0, grossRevenue: 0, netRevenue: 0, refundedAmount: 0 })) {
   const rows = [];
   if (granularity === 'month') {
     const d = new Date(Date.UTC(new Date(rangeStart).getUTCFullYear(), new Date(rangeStart).getUTCMonth(), 1));
     const end = new Date(rangeEnd);
     while (d <= end) {
       const key = bucketKeyFor(d, granularity);
-      rows.push({ bucket: key, orders: 0, unitsSold: 0, grossRevenue: 0, netRevenue: 0, refundedAmount: 0 });
+      rows.push({ bucket: key, ...makeRow() });
       d.setUTCMonth(d.getUTCMonth() + 1);
     }
     return rows;
@@ -41,7 +47,7 @@ export function walkBuckets(rangeStart, rangeEnd, granularity) {
 
   const stepMs = granularity === 'hour' ? 60 * 60 * 1000 : 24 * 60 * 60 * 1000;
   for (let t = new Date(rangeStart).getTime(); t <= new Date(rangeEnd).getTime(); t += stepMs) {
-    rows.push({ bucket: bucketKeyFor(new Date(t), granularity), orders: 0, unitsSold: 0, grossRevenue: 0, netRevenue: 0, refundedAmount: 0 });
+    rows.push({ bucket: bucketKeyFor(new Date(t), granularity), ...makeRow() });
   }
   return rows;
 }
