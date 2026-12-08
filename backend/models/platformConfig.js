@@ -60,6 +60,26 @@ const platformConfigSchema = new mongoose.Schema(
         professional: { type: Number, default: 30, min: 0 },
         enterprise:   { type: Number, default: 30, min: 0 },
       },
+      // Optional sub-quota per tier, within the shared overall `cap` —
+      // null means that tier has no limit of its own (bounded only by the
+      // overall cap). Lets an admin, e.g., reserve some of the 50 overall
+      // spots for professional sellers instead of casual signups taking
+      // all of them first-come-first-served.
+      capByTier: {
+        casual:       { type: Number, default: null, min: 0 },
+        refurbished:  { type: Number, default: null, min: 0 },
+        professional: { type: Number, default: null, min: 0 },
+        enterprise:   { type: Number, default: null, min: 0 },
+      },
+      // Atomic per-tier counters, same role as `claimed` but scoped to a
+      // single tier — only incremented when that tier actually has a
+      // capByTier limit set.
+      claimedByTier: {
+        casual:       { type: Number, default: 0, min: 0 },
+        refurbished:  { type: Number, default: 0, min: 0 },
+        professional: { type: Number, default: 0, min: 0 },
+        enterprise:   { type: Number, default: 0, min: 0 },
+      },
     },
 
     // Marketing/lifecycle emails — the delayed "got stuff to sell?"
@@ -92,6 +112,8 @@ const FOUNDING_SELLER_DEFAULTS = {
   claimed: 0,
   rate: 0,
   freeSalesByTier: { casual: 10, refurbished: 10, professional: 30, enterprise: 30 },
+  capByTier: { casual: null, refurbished: null, professional: null, enterprise: null },
+  claimedByTier: { casual: 0, refurbished: 0, professional: 0, enterprise: 0 },
 };
 
 const MARKETING_EMAILS_DEFAULTS = {
@@ -112,10 +134,17 @@ export async function getPlatformConfig() {
   // foundingSeller was added to the schema) — merge defaults in here so
   // every caller can trust cfg.foundingSeller.* without its own fallback.
   if (!cfg.foundingSeller) {
-    cfg.foundingSeller = { ...FOUNDING_SELLER_DEFAULTS, freeSalesByTier: { ...FOUNDING_SELLER_DEFAULTS.freeSalesByTier } };
+    cfg.foundingSeller = {
+      ...FOUNDING_SELLER_DEFAULTS,
+      freeSalesByTier: { ...FOUNDING_SELLER_DEFAULTS.freeSalesByTier },
+      capByTier: { ...FOUNDING_SELLER_DEFAULTS.capByTier },
+      claimedByTier: { ...FOUNDING_SELLER_DEFAULTS.claimedByTier },
+    };
   } else {
     if (!cfg.foundingSeller.freeSalesByTier) cfg.foundingSeller.freeSalesByTier = { ...FOUNDING_SELLER_DEFAULTS.freeSalesByTier };
     if (cfg.foundingSeller.rate == null) cfg.foundingSeller.rate = FOUNDING_SELLER_DEFAULTS.rate;
+    if (!cfg.foundingSeller.capByTier) cfg.foundingSeller.capByTier = { ...FOUNDING_SELLER_DEFAULTS.capByTier };
+    if (!cfg.foundingSeller.claimedByTier) cfg.foundingSeller.claimedByTier = { ...FOUNDING_SELLER_DEFAULTS.claimedByTier };
   }
   if (!cfg.marketingEmails) {
     cfg.marketingEmails = { ...MARKETING_EMAILS_DEFAULTS };

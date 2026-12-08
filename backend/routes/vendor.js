@@ -115,28 +115,44 @@ router.post('/create', authMiddleware, async (req, res) => {
     // Casual vendors are auto-approved — no admin review needed
     const autoApprove = vendorType === 'casual';
 
-    // Founding Seller program — atomically claim a spot if the cap hasn't
-    // been reached yet. The $lt guard means two concurrent signups can
-    // never both claim the last spot (findOneAndUpdate only matches/updates
-    // if the condition still holds at the moment it runs).
+    // Founding Seller program — atomically claim a spot if the shared
+    // overall cap hasn't been reached, AND (if this tier has its own
+    // sub-quota configured) that tier's cap hasn't been reached either. One
+    // findOneAndUpdate with both guards in the same query means two
+    // concurrent signups can never both claim the last spot overall or the
+    // last spot in a tier (the update only applies if both conditions still
+    // hold at the moment it runs).
     const platformCfg = await getPlatformConfig();
     const foundingCap = platformCfg.foundingSeller?.cap ?? 0;
-    // $lt alone doesn't match a document where foundingSeller.claimed is
-    // missing entirely (e.g. the admin config was only ever partially $set
-    // via dot-notation, which creates foundingSeller without a claimed
-    // field since the admin route deliberately never sets it) — MongoDB
+    const tierCap = platformCfg.foundingSeller?.capByTier?.[vendorType];
+    const tierCapSet = tierCap != null && tierCap > 0;
+    const tierClosed = tierCap != null && tierCap <= 0; // explicit 0 = this tier never enrolls, regardless of the overall cap
+    // $lt alone doesn't match a document where the counter field is missing
+    // entirely (e.g. the admin config was only ever partially $set via
+    // dot-notation, which creates sibling fields independently) — MongoDB
     // treats a missing field as "doesn't match $lt", not as 0, so the $or
     // below is required or this silently never enrolls anyone.
-    const foundingClaim = foundingCap > 0
+    const claimQuery = {
+      _key: 'global',
+      $or: [
+        { 'foundingSeller.claimed': { $lt: foundingCap } },
+        { 'foundingSeller.claimed': { $exists: false } },
+      ],
+    };
+    if (tierCapSet) {
+      claimQuery.$and = [
+        {
+          $or: [
+            { [`foundingSeller.claimedByTier.${vendorType}`]: { $lt: tierCap } },
+            { [`foundingSeller.claimedByTier.${vendorType}`]: { $exists: false } },
+          ],
+        },
+      ];
+    }
+    const foundingClaim = (foundingCap > 0 && !tierClosed)
       ? await PlatformConfig.findOneAndUpdate(
-          {
-            _key: 'global',
-            $or: [
-              { 'foundingSeller.claimed': { $lt: foundingCap } },
-              { 'foundingSeller.claimed': { $exists: false } },
-            ],
-          },
-          { $inc: { 'foundingSeller.claimed': 1 } },
+          claimQuery,
+          { $inc: { 'foundingSeller.claimed': 1, [`foundingSeller.claimedByTier.${vendorType}`]: 1 } },
           { new: true }
         )
       : null;
