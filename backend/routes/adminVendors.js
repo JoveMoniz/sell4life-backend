@@ -9,7 +9,7 @@ import { checkUkShippingForAllProducts } from '../utils/cjProductSync.js';
 import { getShippingCostDiagnostic } from '../utils/shippingProviders/cjdropshipping.js';
 import { decryptCredential } from '../utils/shippingProviders/registry.js';
 import { generateSlug } from './products.js';
-import { computeVendorOrderMetrics, bucketKeyFor } from '../utils/vendorOrderMetrics.js';
+import { computeVendorOrderMetrics, bucketKeyFor, granularityForPeriod, walkBuckets } from '../utils/vendorOrderMetrics.js';
 
 import express from 'express';
 import mongoose from 'mongoose';
@@ -731,21 +731,16 @@ router.get('/:id/performance/timeseries', async (req, res) => {
       return res.status(400).json({ error: 'Invalid period' });
     }
     const periodStart = adminPerfPeriodStart(period);
-    const granularity = period === 'today' ? 'hour' : 'day';
+    const granularity = granularityForPeriod(period);
 
     const orderFilter = { 'vendorOrders.vendorId': vendorId };
     if (periodStart) orderFilter.createdAt = { $gte: periodStart };
 
     const ordersRaw = await Order.find(orderFilter).sort({ createdAt: 1 });
 
-    const buckets = new Map();
     const rangeStart = periodStart || (ordersRaw[0]?.createdAt ?? new Date());
     const rangeEnd = new Date();
-    const stepMs = granularity === 'hour' ? 60 * 60 * 1000 : 24 * 60 * 60 * 1000;
-    for (let t = new Date(rangeStart).getTime(); t <= rangeEnd.getTime(); t += stepMs) {
-      const key = bucketKeyFor(new Date(t), granularity);
-      buckets.set(key, { bucket: key, orders: 0, unitsSold: 0, grossRevenue: 0, netRevenue: 0, refundedAmount: 0 });
-    }
+    const buckets = new Map(walkBuckets(rangeStart, rangeEnd, granularity).map((r) => [r.bucket, r]));
 
     ordersRaw.forEach((order) => {
       const metrics = computeVendorOrderMetrics(order, vendorId);

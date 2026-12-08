@@ -9,7 +9,41 @@ const ACTIVE_ITEM_STATES = new Set(['Pending', 'Processing', 'Shipped', 'Cancel 
 // so a vendor's own chart and the admin drill-down bucket identically.
 export function bucketKeyFor(date, granularity) {
   const iso = new Date(date).toISOString();
-  return granularity === 'hour' ? iso.slice(0, 13) + ':00' : iso.slice(0, 10);
+  if (granularity === 'hour') return iso.slice(0, 13) + ':00';
+  if (granularity === 'month') return iso.slice(0, 7);
+  return iso.slice(0, 10);
+}
+
+// Daily buckets over a long range (a year+) make a chart unreadable —
+// coarser granularity for the longer filter periods keeps bar counts sane.
+export function granularityForPeriod(period) {
+  if (period === 'today') return 'hour';
+  if (period === 'quarter' || period === 'year' || period === 'rolling12' || !period) return 'month';
+  return 'day';
+}
+
+// Zero-fills every bucket across [rangeStart, rangeEnd] so a low-order-volume
+// store gets a continuous, honest timeline instead of gaps. A fixed
+// millisecond step breaks for 'month' (months aren't a fixed length), so
+// that case walks via setMonth/setDate instead.
+export function walkBuckets(rangeStart, rangeEnd, granularity) {
+  const rows = [];
+  if (granularity === 'month') {
+    const d = new Date(Date.UTC(new Date(rangeStart).getUTCFullYear(), new Date(rangeStart).getUTCMonth(), 1));
+    const end = new Date(rangeEnd);
+    while (d <= end) {
+      const key = bucketKeyFor(d, granularity);
+      rows.push({ bucket: key, orders: 0, unitsSold: 0, grossRevenue: 0, netRevenue: 0, refundedAmount: 0 });
+      d.setUTCMonth(d.getUTCMonth() + 1);
+    }
+    return rows;
+  }
+
+  const stepMs = granularity === 'hour' ? 60 * 60 * 1000 : 24 * 60 * 60 * 1000;
+  for (let t = new Date(rangeStart).getTime(); t <= new Date(rangeEnd).getTime(); t += stepMs) {
+    rows.push({ bucket: bucketKeyFor(new Date(t), granularity), orders: 0, unitsSold: 0, grossRevenue: 0, netRevenue: 0, refundedAmount: 0 });
+  }
+  return rows;
 }
 
 export function computeVendorOrderMetrics(order, vendorId) {

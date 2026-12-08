@@ -30,7 +30,7 @@ import {
 
 import { pushUniqueHistory, pushItemHistory } from '../utils/historyLogic.js';
 import { scheduleRefund, triggerItemRefund, holdItemForCjCancelDenied, finalizeCjCancelHold, abandonCjCancelHold, CJ_CANCEL_HOLD_HOURS } from '../utils/refundLogic.js';
-import { computeVendorOrderMetrics, bucketKeyFor } from '../utils/vendorOrderMetrics.js';
+import { computeVendorOrderMetrics, bucketKeyFor, granularityForPeriod, walkBuckets } from '../utils/vendorOrderMetrics.js';
 
 import User from '../models/user.js';
 import Product from '../models/product.js';
@@ -331,25 +331,18 @@ router.get('/performance/timeseries', authMiddleware, requireVendor, async (req,
       return res.status(400).json({ error: 'Invalid period' });
     }
     const periodStart = getPeriodStart(period);
-    const granularity = period === 'today' ? 'hour' : 'day';
+    const granularity = granularityForPeriod(period);
 
     const orderFilter = { 'vendorOrders.vendorId': vendorId };
     if (periodStart) orderFilter.createdAt = { $gte: periodStart };
 
     const ordersRaw = await Order.find(orderFilter).sort({ createdAt: 1 });
 
-    const buckets = new Map();
     // Zero-fill every bucket across the range so a low-order-volume store
     // doesn't get a chart with huge, misleading gaps between data points.
     const rangeStart = periodStart || (ordersRaw[0]?.createdAt ?? new Date());
     const rangeEnd = new Date();
-    const stepMs = granularity === 'hour' ? 60 * 60 * 1000 : 24 * 60 * 60 * 1000;
-    for (let t = new Date(rangeStart).getTime(); t <= rangeEnd.getTime(); t += stepMs) {
-      buckets.set(bucketKeyFor(new Date(t), granularity), {
-        bucket: bucketKeyFor(new Date(t), granularity),
-        orders: 0, unitsSold: 0, grossRevenue: 0, netRevenue: 0, refundedAmount: 0,
-      });
-    }
+    const buckets = new Map(walkBuckets(rangeStart, rangeEnd, granularity).map((r) => [r.bucket, r]));
 
     ordersRaw.forEach((order) => {
       const metrics = computeVendorOrderMetrics(order, vendorId);
