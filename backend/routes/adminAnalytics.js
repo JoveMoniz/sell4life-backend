@@ -8,6 +8,7 @@ import Vendor from '../models/vendor.js';
 import authMiddleware from '../middleware/authMiddleware.js';
 import adminMiddleware from '../middleware/adminMiddleware.js';
 import { processAnalyticsRollup } from '../jobs/analyticsRollupWorker.js';
+import { bucketKeyFor, granularityForPeriod, walkBuckets } from '../utils/vendorOrderMetrics.js';
 
 const router = express.Router();
 
@@ -71,31 +72,45 @@ const PAID = ['paid', 'refunded', 'partially_refunded', 'refund_scheduled', 'ref
    (adminVendors.js /financials) — today|week|month|quarter|
    rolling12|year, default = all-time.
 ====================================================== */
-function dateFilterFor(field, period) {
+function periodStartDate(period) {
   const now = new Date();
   if (period === 'today') {
-    return { [field]: { $gte: new Date(now.getFullYear(), now.getMonth(), now.getDate()) } };
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate());
   }
   if (period === 'week') {
     const s = new Date(now); s.setDate(s.getDate() - 7);
-    return { [field]: { $gte: s } };
+    return s;
   }
   if (period === 'month') {
-    return { [field]: { $gte: new Date(now.getFullYear(), now.getMonth(), 1) } };
+    return new Date(now.getFullYear(), now.getMonth(), 1);
   }
   if (period === 'quarter') {
     const q = Math.floor(now.getMonth() / 3);
-    return { [field]: { $gte: new Date(now.getFullYear(), q * 3, 1) } };
+    return new Date(now.getFullYear(), q * 3, 1);
   }
   if (period === 'rolling12') {
     const s = new Date(now); s.setFullYear(s.getFullYear() - 1);
-    return { [field]: { $gte: s } };
+    return s;
   }
   if (period === 'year') {
-    return { [field]: { $gte: new Date(now.getFullYear(), 0, 1) } };
+    return new Date(now.getFullYear(), 0, 1);
   }
-  return {};
+  return null;
 }
+
+function dateFilterFor(field, period) {
+  const start = periodStartDate(period);
+  return start ? { [field]: { $gte: start } } : {};
+}
+
+// Paths that are never part of the public shop experience — signed-out
+// visits to a signin screen, or an admin/vendor poking around their own
+// back office, shouldn't crowd out real shopper behaviour in Top Pages.
+// isInternal (set client-side from the logged-in user's role, see
+// client-info.js) already excludes an admin/vendor's OWN pages everywhere
+// above, but only once they're logged in — a signin page is hit before
+// that's known, so it needs this separate path-based filter instead.
+const INTERNAL_PATH_REGEX = /^\/account\/(admin|vendor)(\/|$)|signin/i;
 
 /* ======================================================
    GET /summary
@@ -157,11 +172,20 @@ router.get('/summary', async (req, res) => {
 ====================================================== */
 router.get('/timeseries', async (req, res) => {
   try {
-    const period = req.query.period || 'week';
-    const match = { isBot: false, isInternal: false, ...dateFilterFor('startedAt', period) };
-    const granularity = period === 'today' ? 'hour' : 'day';
+    // NOTE: previously defaulted an absent period to 'week', which silently
+    // broke the "All Time" filter (the frontend sends no `period` param for
+    // it, same convention as every other endpoint here) — this chart always
+    // showed one week of data when "All Time" was selected. Fixed to match
+    // /summary etc.: an absent period means true all-time.
+    const period = req.query.period;
+    const periodStart = periodStartDate(period);
+    const match = { isBot: false, isInternal: false, ...(periodStart ? { startedAt: { $gte: periodStart } } : {}) };
+    // Same coarsening rule as the vendor/admin Performance charts (quarter+
+    // spans switch to month buckets so a year of data doesn't render as an
+    // unreadable wall of daily bars) — see vendorOrderMetrics.js.
+    const granularity = granularityForPeriod(period);
 
-    const dateFormat = granularity === 'hour' ? '%Y-%m-%dT%H:00' : '%Y-%m-%d';
+    const dateFormat = granularity === 'hour' ? '%Y-%m-%dT%H:00' : granularity === 'month' ? '%Y-%m' : '%Y-%m-%d';
 
     const rows = await AnalyticsSession.aggregate([
       { $match: match },
@@ -175,7 +199,23 @@ router.get('/timeseries', async (req, res) => {
       { $sort: { _id: 1 } },
     ]);
 
-    res.json(rows.map((r) => ({ bucket: r._id, visits: r.visits, pageViews: r.pageViews })));
+    // Zero-fill every bucket across the range, same approach as the vendor
+    // Performance charts, so a quiet day/hour reads as "0 visits" rather
+    // than a gap or a misleadingly compressed axis.
+    let rangeStart = periodStart;
+    if (!rangeStart) {
+      const earliest = await AnalyticsSession.findOne(match).sort({ startedAt: 1 }).select('startedAt').lean();
+      rangeStart = earliest?.startedAt || new Date();
+    }
+    const rangeEnd = new Date();
+    const buckets = new Map(
+      walkBuckets(rangeStart, rangeEnd, granularity, () => ({ visits: 0, pageViews: 0 })).map((r) => [r.bucket, r])
+    );
+    rows.forEach((r) => {
+      buckets.set(r._id, { bucket: r._id, visits: r.visits, pageViews: r.pageViews });
+    });
+
+    res.json([...buckets.values()].sort((a, b) => (a.bucket < b.bucket ? -1 : 1)));
   } catch (err) {
     console.error('[admin-analytics] timeseries error:', err);
     res.status(500).json({ error: 'Server error' });
@@ -205,25 +245,38 @@ router.get('/realtime', async (req, res) => {
 router.get('/top-pages', async (req, res) => {
   try {
     const limit = Math.min(Number(req.query.limit) || 20, 100);
-    const match = { isBot: false, isInternal: false, type: 'pageview', ...dateFilterFor('timestamp', req.query.period) };
+    const baseMatch = {
+      isBot: false, isInternal: false,
+      path: { $not: INTERNAL_PATH_REGEX },
+      ...dateFilterFor('timestamp', req.query.period),
+    };
 
-    const rows = await AnalyticsEvent.aggregate([
-      { $match: match },
-      {
-        $group: {
-          _id: '$path',
-          views: { $sum: 1 },
-          avgTimeOnPageSec: { $avg: '$timeOnPageSec' },
-        },
-      },
-      { $sort: { views: -1 } },
-      { $limit: limit },
+    // Time-on-page is NOT on the pageview event itself — client-info.js
+    // fires it as a separate 'custom' event (metadata.kind: 'time_on_page')
+    // from a pagehide/visibilitychange beacon, since the duration isn't
+    // known until the visitor leaves. Averaging '$timeOnPageSec' on
+    // pageview docs (the old query) always returned null, which is why
+    // this column showed "—" for every row despite the data existing.
+    const [viewRows, timeRows] = await Promise.all([
+      AnalyticsEvent.aggregate([
+        { $match: { ...baseMatch, type: 'pageview' } },
+        { $group: { _id: '$path', views: { $sum: 1 } } },
+        { $sort: { views: -1 } },
+        { $limit: limit },
+      ]),
+      AnalyticsEvent.aggregate([
+        { $match: { ...baseMatch, type: 'custom', 'metadata.kind': 'time_on_page' } },
+        { $group: { _id: '$path', avgTimeOnPageSec: { $avg: '$timeOnPageSec' } } },
+      ]),
     ]);
 
-    res.json(rows.map((r) => ({
+    const timeByPath = {};
+    timeRows.forEach((r) => { timeByPath[r._id] = r.avgTimeOnPageSec; });
+
+    res.json(viewRows.map((r) => ({
       path: r._id,
       views: r.views,
-      avgTimeOnPageSec: r.avgTimeOnPageSec != null ? Math.round(r.avgTimeOnPageSec) : null,
+      avgTimeOnPageSec: timeByPath[r._id] != null ? Math.round(timeByPath[r._id]) : null,
     })));
   } catch (err) {
     console.error('[admin-analytics] top-pages error:', err);
