@@ -22,11 +22,7 @@ const TIERS = ['casual', 'refurbished', 'professional', 'enterprise'];
 router.get('/fees', async (req, res) => {
   try {
     const cfg = await getPlatformConfig();
-    const vendorCountByTier = {};
-    for (const tier of TIERS) {
-      vendorCountByTier[tier] = await Vendor.countDocuments({ type: tier });
-    }
-    res.json({ config: cfg, vendorCountByTier });
+    res.json({ config: cfg });
   } catch (err) {
     console.error('Config GET error:', err);
     res.status(500).json({ error: 'Server error' });
