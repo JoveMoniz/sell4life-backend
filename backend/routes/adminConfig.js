@@ -213,16 +213,20 @@ router.get('/founding-seller', async (_req, res) => {
 
 /* ======================================================
    PUT /api/admin/config/founding-seller
-   Body: { cap, rate, freeSalesByTier: { casual, refurbished, professional, enterprise } }
-   Note: `claimed` is never settable here — it's an atomic counter only
-   ever incremented at vendor signup. `cap` and `rate` are snapshotted onto
-   each vendor at signup, so changing either here (e.g. raising the cap or
-   lowering the discount for a "wave 2") only affects new signups from that
-   point on — already-enrolled sellers keep whatever they joined under.
+   Body: { cap, rate, freeSalesByTier: { casual, refurbished, professional, enterprise },
+           capByTier: { casual, refurbished, professional, enterprise } }
+   Note: `claimed`/`claimedByTier` are never settable here — they're atomic
+   counters only ever incremented at vendor signup. `cap`, `capByTier`, and
+   `rate` are snapshotted onto each vendor at signup, so changing any of
+   them here (e.g. raising the cap or lowering the discount for a "wave 2")
+   only affects new signups from that point on — already-enrolled sellers
+   keep whatever they joined under. A tier in `capByTier` can be set to
+   `null` to remove its sub-quota (that tier then only answers to the
+   shared overall `cap`).
 ====================================================== */
 router.put('/founding-seller', async (req, res) => {
   try {
-    const { cap, rate, freeSalesByTier = {} } = req.body;
+    const { cap, rate, freeSalesByTier = {}, capByTier = {} } = req.body;
     const update = {};
 
     if (cap != null) {
@@ -242,6 +246,24 @@ router.put('/founding-seller', async (req, res) => {
         const v = Number(freeSalesByTier[tier]);
         if (isNaN(v) || v < 0) return res.status(400).json({ error: `Invalid free-sales limit for ${tier}` });
         update[`foundingSeller.freeSalesByTier.${tier}`] = v;
+      }
+    }
+
+    // Per-tier seller sub-quota, within the shared overall `cap`. Unlike the
+    // other fields here, an explicit `null` is meaningful (it means "no
+    // tier limit, bounded only by the overall cap") and must actually be
+    // written — not skipped the way `undefined` is for `cap`/`rate` above,
+    // since skipping would make it impossible to ever clear a tier limit
+    // once set.
+    for (const tier of TIERS) {
+      if (capByTier[tier] !== undefined) {
+        if (capByTier[tier] === null) {
+          update[`foundingSeller.capByTier.${tier}`] = null;
+        } else {
+          const v = Number(capByTier[tier]);
+          if (isNaN(v) || v < 0) return res.status(400).json({ error: `Invalid seller cap for ${tier}` });
+          update[`foundingSeller.capByTier.${tier}`] = v;
+        }
       }
     }
 
