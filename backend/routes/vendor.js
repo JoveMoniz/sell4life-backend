@@ -30,7 +30,7 @@ import {
 
 import { pushUniqueHistory, pushItemHistory } from '../utils/historyLogic.js';
 import { scheduleRefund, triggerItemRefund, holdItemForCjCancelDenied, finalizeCjCancelHold, abandonCjCancelHold, CJ_CANCEL_HOLD_HOURS } from '../utils/refundLogic.js';
-import { computeVendorOrderMetrics, bucketKeyFor, granularityForPeriod, walkBuckets } from '../utils/vendorOrderMetrics.js';
+import { computeVendorOrderMetrics, bucketKeyFor, granularityForPeriod, walkBuckets, startOfWeek } from '../utils/vendorOrderMetrics.js';
 
 import User from '../models/user.js';
 import Product from '../models/product.js';
@@ -222,7 +222,7 @@ function getPeriodStart(period) {
   const now = new Date();
   switch (period) {
     case 'today':    return new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    case 'week':     { const d = new Date(now); d.setDate(d.getDate() - 7); return d; }
+    case 'week':     return startOfWeek(now);
     case 'month':    return new Date(now.getFullYear(), now.getMonth(), 1);
     case 'quarter':  return new Date(now.getFullYear(), Math.floor(now.getMonth() / 3) * 3, 1);
     case 'rolling12':{ const d = new Date(now); d.setFullYear(d.getFullYear() - 1); return d; }

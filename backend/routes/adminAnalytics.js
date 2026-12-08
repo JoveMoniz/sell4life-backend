@@ -8,7 +8,7 @@ import Vendor from '../models/vendor.js';
 import authMiddleware from '../middleware/authMiddleware.js';
 import adminMiddleware from '../middleware/adminMiddleware.js';
 import { processAnalyticsRollup } from '../jobs/analyticsRollupWorker.js';
-import { bucketKeyFor, granularityForPeriod, walkBuckets } from '../utils/vendorOrderMetrics.js';
+import { bucketKeyFor, granularityForPeriod, walkBuckets, startOfWeek } from '../utils/vendorOrderMetrics.js';
 
 const router = express.Router();
 
@@ -78,8 +78,7 @@ function periodStartDate(period) {
     return new Date(now.getFullYear(), now.getMonth(), now.getDate());
   }
   if (period === 'week') {
-    const s = new Date(now); s.setDate(s.getDate() - 7);
-    return s;
+    return startOfWeek(now);
   }
   if (period === 'month') {
     return new Date(now.getFullYear(), now.getMonth(), 1);
