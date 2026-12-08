@@ -198,13 +198,33 @@ router.get('/vendors', async (req, res) => {
   }
 });
 
+// The stored `claimedByTier` counter is only atomically incremented at
+// signup (see routes/vendor.js) — it's accurate for every vendor enrolled
+// AFTER the per-tier cap feature shipped, but vendors who became Founding
+// Sellers before that (back when there was only a single shared overall
+// counter) were never counted into it. Recomputing from real Vendor data
+// is the authoritative source of truth; this also self-heals the stored
+// counter by writing the real count back, so future reads/signups don't
+// need to recompute it again until another such gap appears.
+async function recomputeClaimedByTier() {
+  const counts = {};
+  for (const tier of TIERS) {
+    counts[tier] = await Vendor.countDocuments({ type: tier, 'foundingSeller.enrolled': true });
+  }
+  const update = {};
+  for (const tier of TIERS) update[`foundingSeller.claimedByTier.${tier}`] = counts[tier];
+  await PlatformConfig.findOneAndUpdate({ _key: 'global' }, { $set: update }, { upsert: true });
+  return counts;
+}
+
 /* ======================================================
    GET /api/admin/config/founding-seller
 ====================================================== */
 router.get('/founding-seller', async (_req, res) => {
   try {
+    const claimedByTier = await recomputeClaimedByTier();
     const cfg = await getPlatformConfig();
-    res.json({ foundingSeller: cfg.foundingSeller || {} });
+    res.json({ foundingSeller: { ...cfg.foundingSeller, claimedByTier } });
   } catch (err) {
     console.error('Founding seller config GET error:', err);
     res.status(500).json({ error: 'Server error' });
@@ -250,12 +270,13 @@ router.put('/founding-seller', async (req, res) => {
       }
     }
 
-    // A tier's cap can never be set below how many sellers of that tier
-    // are already enrolled — that would leave the program in a state that
-    // doesn't correspond to anything real (more sellers claimed than the
-    // "cap" allows). Need the current claimedByTier to check this, so this
-    // can't be a blind dot-notation $set like the simpler fields above.
-    const current = await getPlatformConfig();
+    // A tier's cap can never be set below how many sellers of that tier are
+    // already enrolled. Checked against a fresh count of real enrolled
+    // Vendor documents, not the stored claimedByTier counter — that
+    // counter only reflects signups since the per-tier feature shipped, so
+    // trusting it here would silently let someone shrink a tier below
+    // sellers who enrolled before this feature existed.
+    const realClaimed = await recomputeClaimedByTier();
     for (const tier of TIERS) {
       if (capByTier[tier] === undefined) continue;
       if (capByTier[tier] === null) {
@@ -264,7 +285,7 @@ router.put('/founding-seller', async (req, res) => {
       }
       const v = Number(capByTier[tier]);
       if (isNaN(v) || v < 0) return res.status(400).json({ error: `Invalid seller cap for ${tier}` });
-      const claimedSoFar = current.foundingSeller?.claimedByTier?.[tier] ?? 0;
+      const claimedSoFar = realClaimed[tier] ?? 0;
       if (v < claimedSoFar) {
         return res.status(400).json({
           error: `Cannot set ${tier} cap to ${v} — ${claimedSoFar} ${tier} seller(s) already claimed a Founding Seller spot.`,
