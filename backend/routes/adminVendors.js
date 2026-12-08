@@ -9,7 +9,7 @@ import { checkUkShippingForAllProducts } from '../utils/cjProductSync.js';
 import { getShippingCostDiagnostic } from '../utils/shippingProviders/cjdropshipping.js';
 import { decryptCredential } from '../utils/shippingProviders/registry.js';
 import { generateSlug } from './products.js';
-import { computeVendorOrderMetrics, bucketKeyFor, granularityForPeriod, walkBuckets } from '../utils/vendorOrderMetrics.js';
+import { computeVendorOrderMetrics, bucketKeyFor, granularityForPeriod, walkBuckets, startOfWeek } from '../utils/vendorOrderMetrics.js';
 
 import express from 'express';
 import mongoose from 'mongoose';
@@ -423,7 +423,7 @@ router.get('/:id/transactions', async (req, res) => {
     if (period === 'today') {
       periodStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     } else if (period === 'week') {
-      periodStart = new Date(now); periodStart.setDate(periodStart.getDate() - 7);
+      periodStart = startOfWeek(now);
     } else if (period === 'month') {
       periodStart = new Date(now.getFullYear(), now.getMonth(), 1);
     } else if (period === 'quarter') {
@@ -706,7 +706,7 @@ function adminPerfPeriodStart(period) {
   const now = new Date();
   switch (period) {
     case 'today':    return new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    case 'week':     { const d = new Date(now); d.setDate(d.getDate() - 7); return d; }
+    case 'week':     return startOfWeek(now);
     case 'month':    return new Date(now.getFullYear(), now.getMonth(), 1);
     case 'quarter':  return new Date(now.getFullYear(), Math.floor(now.getMonth() / 3) * 3, 1);
     case 'rolling12':{ const d = new Date(now); d.setFullYear(d.getFullYear() - 1); return d; }
@@ -833,8 +833,7 @@ router.get('/financials', async (req, res) => {
     if (period === 'today') {
       dateFilter = { createdAt: { $gte: new Date(now.getFullYear(), now.getMonth(), now.getDate()) } };
     } else if (period === 'week') {
-      const s = new Date(now); s.setDate(s.getDate() - 7);
-      dateFilter = { createdAt: { $gte: s } };
+      dateFilter = { createdAt: { $gte: startOfWeek(now) } };
     } else if (period === 'month') {
       dateFilter = { createdAt: { $gte: new Date(now.getFullYear(), now.getMonth(), 1) } };
     } else if (period === 'quarter') {
@@ -1142,7 +1141,7 @@ router.get('/payouts', async (req, res) => {
         periodStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
         periodEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate());
       } else if (period === 'week') {
-        periodStart = new Date(now); periodStart.setDate(periodStart.getDate() - 7);
+        periodStart = startOfWeek(now);
       } else if (period === 'month') {
         periodStart = new Date(now.getFullYear(), now.getMonth(), 1);
       } else if (period === 'quarter') {

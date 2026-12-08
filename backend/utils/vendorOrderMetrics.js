@@ -5,6 +5,19 @@
 
 const ACTIVE_ITEM_STATES = new Set(['Pending', 'Processing', 'Shipped', 'Cancel Requested']);
 
+// Monday-start calendar week for the "This Week" period filter — shared so
+// admin pages (adminAnalytics.js, adminVendors.js) and vendor-facing ones
+// (vendor.js) can never disagree about when a week starts. Previously each
+// of these computed "This Week" as a rolling 7-days-back window instead,
+// which silently meant something different from "This Month" (a real
+// calendar month) and confused anyone comparing the two.
+export function startOfWeek(date = new Date()) {
+  const d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  const day = d.getDay(); // 0 = Sunday .. 6 = Saturday
+  d.setDate(d.getDate() + (day === 0 ? -6 : 1 - day));
+  return d;
+}
+
 // Shared by /vendor/performance/timeseries and /admin/vendors/:id/performance/timeseries
 // so a vendor's own chart and the admin drill-down bucket identically.
 export function bucketKeyFor(date, granularity) {
