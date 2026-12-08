@@ -15,8 +15,13 @@ const router = express.Router();
 router.get('/founding-seller-status', async (req, res) => {
   try {
     const cfg = await getPlatformConfig();
-    const cap = cfg.foundingSeller?.cap ?? 0;
-    const claimed = cfg.foundingSeller?.claimed ?? 0;
+    // "Overall" is just the sum of each tier's own exclusive cap — there is
+    // no separate shared pool, so this can never disagree with the 4
+    // tier numbers an admin actually set.
+    const capByTier = cfg.foundingSeller?.capByTier || {};
+    const claimedByTier = cfg.foundingSeller?.claimedByTier || {};
+    const cap = Object.values(capByTier).reduce((sum, v) => sum + (v || 0), 0);
+    const claimed = Object.values(claimedByTier).reduce((sum, v) => sum + (v || 0), 0);
     res.json({ cap, claimed, remaining: Math.max(0, cap - claimed) });
   } catch (err) {
     console.error('founding-seller-status error:', err);

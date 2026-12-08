@@ -148,7 +148,7 @@ router.get('/vendors', async (req, res) => {
     ]);
 
     // Only enrolled Founding Sellers need their real status — cheap in
-    // practice since there are at most `foundingSeller.cap` of them.
+    // practice since there are at most the sum of all tier caps of them.
     const foundingVendors = vendors.filter(v => v.foundingSeller?.enrolled);
     const statuses = await Promise.all(
       foundingVendors.map(v => getFoundingSellerStatus(v))
@@ -213,27 +213,28 @@ router.get('/founding-seller', async (_req, res) => {
 
 /* ======================================================
    PUT /api/admin/config/founding-seller
-   Body: { cap, rate, freeSalesByTier: { casual, refurbished, professional, enterprise },
+   Body: { rate, freeSalesByTier: { casual, refurbished, professional, enterprise },
            capByTier: { casual, refurbished, professional, enterprise } }
-   Note: `claimed`/`claimedByTier` are never settable here — they're atomic
-   counters only ever incremented at vendor signup. `cap`, `capByTier`, and
-   `rate` are snapshotted onto each vendor at signup, so changing any of
-   them here (e.g. raising the cap or lowering the discount for a "wave 2")
-   only affects new signups from that point on — already-enrolled sellers
-   keep whatever they joined under. A tier in `capByTier` can be set to
-   `null` to remove its sub-quota (that tier then only answers to the
-   shared overall `cap`).
+
+   The overall seller cap is NOT a separate settable field — it's always
+   the sum of the 4 tier caps (computed on read, see GET above and
+   /admin/config/vendors' founding-seller summary). This is deliberate:
+   keeping one independently-editable "overall" number alongside 4 tier
+   numbers invited exactly the kind of drift/discrepancy a single
+   computed total can't have. Each tier's cap is a hard, exclusive
+   allocation — tiers never compete with each other for a shared pool.
+
+   Note: `claimedByTier` is never settable here — it's an atomic counter
+   only ever incremented at vendor signup. `capByTier` and `rate` are
+   snapshotted onto each vendor at signup, so changing either here (e.g.
+   raising a tier's cap or lowering the discount for a "wave 2") only
+   affects new signups from that point on — already-enrolled sellers keep
+   whatever they joined under.
 ====================================================== */
 router.put('/founding-seller', async (req, res) => {
   try {
-    const { cap, rate, freeSalesByTier = {}, capByTier = {} } = req.body;
+    const { rate, freeSalesByTier = {}, capByTier = {} } = req.body;
     const update = {};
-
-    if (cap != null) {
-      const v = Number(cap);
-      if (isNaN(v) || v < 0) return res.status(400).json({ error: 'Invalid cap' });
-      update['foundingSeller.cap'] = v;
-    }
 
     if (rate != null) {
       const v = Number(rate);
@@ -249,22 +250,27 @@ router.put('/founding-seller', async (req, res) => {
       }
     }
 
-    // Per-tier seller sub-quota, within the shared overall `cap`. Unlike the
-    // other fields here, an explicit `null` is meaningful (it means "no
-    // tier limit, bounded only by the overall cap") and must actually be
-    // written — not skipped the way `undefined` is for `cap`/`rate` above,
-    // since skipping would make it impossible to ever clear a tier limit
-    // once set.
+    // A tier's cap can never be set below how many sellers of that tier
+    // are already enrolled — that would leave the program in a state that
+    // doesn't correspond to anything real (more sellers claimed than the
+    // "cap" allows). Need the current claimedByTier to check this, so this
+    // can't be a blind dot-notation $set like the simpler fields above.
+    const current = await getPlatformConfig();
     for (const tier of TIERS) {
-      if (capByTier[tier] !== undefined) {
-        if (capByTier[tier] === null) {
-          update[`foundingSeller.capByTier.${tier}`] = null;
-        } else {
-          const v = Number(capByTier[tier]);
-          if (isNaN(v) || v < 0) return res.status(400).json({ error: `Invalid seller cap for ${tier}` });
-          update[`foundingSeller.capByTier.${tier}`] = v;
-        }
+      if (capByTier[tier] === undefined) continue;
+      if (capByTier[tier] === null) {
+        update[`foundingSeller.capByTier.${tier}`] = null;
+        continue;
       }
+      const v = Number(capByTier[tier]);
+      if (isNaN(v) || v < 0) return res.status(400).json({ error: `Invalid seller cap for ${tier}` });
+      const claimedSoFar = current.foundingSeller?.claimedByTier?.[tier] ?? 0;
+      if (v < claimedSoFar) {
+        return res.status(400).json({
+          error: `Cannot set ${tier} cap to ${v} — ${claimedSoFar} ${tier} seller(s) already claimed a Founding Seller spot.`,
+        });
+      }
+      update[`foundingSeller.capByTier.${tier}`] = v;
     }
 
     const cfg = await PlatformConfig.findOneAndUpdate(
