@@ -11,6 +11,7 @@ import {
   GOODWILL_REFUND_WINDOW_DAYS,
 } from '../utils/orderLogic.js';
 import { canRefund } from '../utils/refundGuard.js';
+import { recordStripeFeeLossOnce } from '../utils/platformExpense.js';
 import { attemptCjOrderCancel } from '../utils/cjProductSync.js';
 import { convertRefundToChargeCurrency } from '../utils/chargeCurrency.js';
 
@@ -1602,6 +1603,8 @@ router.post('/:id/items/:itemId/refund', authMiddleware, adminMiddleware, async 
       });
       stripeRefundId = stripeRefund.id;
     }
+
+    await recordStripeFeeLossOnce(order);
 
     item.refundedQuantity = Number(item.refundedQuantity || 0) + refundQty;
     item.refundedAmount   = Number(item.refundedAmount || 0) + refund.total;

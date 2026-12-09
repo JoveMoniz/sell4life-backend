@@ -2,6 +2,7 @@ import stripe from '../config/stripe.js';
 import { pushUniqueHistory, pushItemHistory } from './historyLogic.js';
 import { calculateItemRefundAmount } from './returnLogic.js';
 import { convertRefundToChargeCurrency, convertChargeToGbp } from './chargeCurrency.js';
+import { recordStripeFeeLossOnce } from './platformExpense.js';
 
 // Default gives a real same-day safety window (long enough to catch an
 // accidental order cancel and hit "Cancel Refund") without holding a
@@ -260,6 +261,8 @@ export async function triggerItemRefund(order, item, refundQty, actorId) {
         : 'Automatic refund on cancel/return',
       by:            actorId,
     });
+
+    await recordStripeFeeLossOnce(order);
 
     return { success: true, stripeRefundId, refundedAmount: refundTotal, cappedFrom };
   } catch (err) {

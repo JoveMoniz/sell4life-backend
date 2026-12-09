@@ -37,6 +37,7 @@ import adminOrdersRoute from './routes/adminOrders.js';
 import adminUsersRoute from './routes/adminUsers.js';
 import adminVendorsRoutes from './routes/adminVendors.js';
 import adminConfigRoute from './routes/adminConfig.js';
+import adminExpensesRoute from './routes/adminExpenses.js';
 import reviewsRoute from './routes/reviews.js';
 import storesRoute from './routes/stores.js';
 import accountRoute from './routes/account.js';
@@ -305,6 +306,7 @@ app.use('/api/cart', cartRoutes);
 app.use('/api/admin/orders', adminOrdersRoute);
 app.use('/api/admin/users', adminUsersRoute);
 app.use('/api/admin/config', adminConfigRoute);
+app.use('/api/admin/expenses', adminExpensesRoute);
 
 app.use('/api/admin/vendors', adminVendorsRoutes);
 app.use('/api/reviews', reviewsRoute);

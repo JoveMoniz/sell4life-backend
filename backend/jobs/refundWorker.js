@@ -8,6 +8,7 @@ import { finalizeCjCancelHold, CJ_CANCEL_RETRY_INTERVAL_HOURS, CJ_CANCEL_MAX_RET
 import { convertRefundToChargeCurrency, convertChargeToGbp } from '../utils/chargeCurrency.js';
 import { attemptCjOrderCancel } from '../utils/cjProductSync.js';
 import { mailOrderCancelled } from '../utils/email.js';
+import { recordStripeFeeLossOnce, recordGoodwillExpense } from '../utils/platformExpense.js';
 
 import Order from '../models/order.js';
 import stripe from '../config/stripe.js';
@@ -228,6 +229,16 @@ async function processGoodwillRefunds(now) {
             ? `Goodwill refund of £${amount.toFixed(2)} processed for ${item.name} (capped from £${cappedFrom.toFixed(2)} — only that much remained unrefunded on the charge)`
             : `Goodwill refund of £${amount.toFixed(2)} processed for ${item.name}`
         );
+
+        if (item.goodwillPaidBy === 'platform') {
+          await recordGoodwillExpense({
+            orderId: order._id,
+            vendorId: item.vendorId,
+            amount,
+            note: `Goodwill refund for "${item.name}"`,
+          });
+        }
+        await recordStripeFeeLossOnce(order);
       } catch (err) {
         console.error('💥 Goodwill refund error:', err.message);
         item.refundStatus = 'failed';
@@ -360,6 +371,8 @@ export function startRefundWorker() {
 
           // save stripe refund id
           order.stripeRefundId = refund.id;
+
+          await recordStripeFeeLossOnce(order);
 
           // ============================================
           // CLEAN VENDOR ORDERS

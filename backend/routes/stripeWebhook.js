@@ -12,6 +12,7 @@ import Vendor from '../models/vendor.js';
 import cjProvider from '../utils/shippingProviders/cjdropshipping.js';
 import { decryptCredential } from '../utils/shippingProviders/registry.js';
 import { resolveAcceptedOffer, markOfferCompleted } from '../utils/offerLogic.js';
+import { recordDisputeFeeOnce } from '../utils/platformExpense.js';
 
 const router = express.Router();
 
@@ -641,6 +642,12 @@ router.post('/webhook', express.raw({ type: 'application/json' }), async (req, r
             pushUniqueHistory(order, 'Disputed', `Chargeback opened: ${dispute.reason}`);
             await order.save();
             console.log('⚠ Dispute recorded on order:', order._id);
+
+            await recordDisputeFeeOnce({
+              orderId: order._id,
+              stripeDisputeId: dispute.id,
+              amount: order.disputes.find(d => d.stripeDisputeId === dispute.id)?.stripeFee ?? 15,
+            });
 
             const orderRef = order.shortId || String(order._id).slice(-8).toUpperCase();
 
