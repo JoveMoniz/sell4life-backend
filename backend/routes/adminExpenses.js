@@ -149,10 +149,22 @@ router.post('/backfill', async (req, res) => {
         { 'items.refundedAmount': { $gt: 0 } },
         { 'items.returnQuantity': { $gt: 0 } },
       ],
-    }).select('total stripeFeeAmount');
+    }).select('total stripeFeeAmount refundedAt updatedAt createdAt items.refundedAt');
 
     for (const order of refundedOrders) {
-      await recordStripeFeeLossOnce(order);
+      // Prefer the order's own refund timestamp; fall back to the latest
+      // item-level refund, then to whenever the order doc was last touched —
+      // anything beats "today", which is what every entry got before this.
+      const itemRefundDates = (order.items || [])
+        .map(i => i.refundedAt)
+        .filter(Boolean)
+        .map(d => new Date(d).getTime());
+      const occurredAt = order.refundedAt
+        || (itemRefundDates.length ? new Date(Math.max(...itemRefundDates)) : null)
+        || order.updatedAt
+        || order.createdAt;
+
+      await recordStripeFeeLossOnce(order, occurredAt);
       stripeFeeChecked++;
     }
 
@@ -161,7 +173,7 @@ router.post('/backfill', async (req, res) => {
       'items.goodwillRefund': true,
       'items.goodwillPaidBy': 'platform',
       'items.refundedAmount': { $gt: 0 },
-    }).select('items');
+    }).select('items createdAt');
 
     for (const order of goodwillOrders) {
       for (const item of order.items) {
@@ -172,6 +184,7 @@ router.post('/backfill', async (req, res) => {
             itemId: item._id,
             amount: Number(item.refundedAmount),
             note: `Goodwill refund for "${item.name}" (backfilled)`,
+            occurredAt: item.refundedAt || order.createdAt,
           });
           goodwillChecked++;
         }
@@ -179,13 +192,14 @@ router.post('/backfill', async (req, res) => {
     }
 
     // 3. Every dispute Stripe has ever opened on this account.
-    const disputeOrders = await Order.find({ 'disputes.0': { $exists: true } }).select('disputes');
+    const disputeOrders = await Order.find({ 'disputes.0': { $exists: true } }).select('disputes createdAt');
     for (const order of disputeOrders) {
       for (const dispute of order.disputes) {
         await recordDisputeFeeOnce({
           orderId: order._id,
           stripeDisputeId: dispute.stripeDisputeId,
           amount: dispute.stripeFee ?? 15,
+          occurredAt: dispute.createdAt || order.createdAt,
         });
         disputeChecked++;
       }

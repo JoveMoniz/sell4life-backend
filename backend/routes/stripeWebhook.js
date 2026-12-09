@@ -647,6 +647,7 @@ router.post('/webhook', express.raw({ type: 'application/json' }), async (req, r
               orderId: order._id,
               stripeDisputeId: dispute.id,
               amount: order.disputes.find(d => d.stripeDisputeId === dispute.id)?.stripeFee ?? 15,
+              occurredAt: new Date(dispute.created * 1000),
             });
 
             const orderRef = order.shortId || String(order._id).slice(-8).toUpperCase();
