@@ -34,14 +34,22 @@ export async function recordStripeFeeLossOnce(order) {
 
 // One row per platform-paid goodwill refund (vendor-paid goodwill is not a
 // platform cost, so callers must only invoke this for goodwillPaidBy==='platform').
-export async function recordGoodwillExpense({ orderId, vendorId, amount, note }) {
+// Dedup by the order item's own subdocument _id — a stable per-item key that
+// lets the one-off historical backfill call this safely more than once.
+export async function recordGoodwillExpense({ orderId, vendorId, itemId, amount, note }) {
   try {
     if (!(amount > 0)) return;
+    if (itemId) {
+      const existing = await PlatformExpense.findOne({ type: 'goodwill_refund', externalId: String(itemId) });
+      if (existing) return;
+    }
+
     await PlatformExpense.create({
       type: 'goodwill_refund',
       amount,
       orderId,
       vendorId,
+      externalId: itemId ? String(itemId) : undefined,
       occurredAt: new Date(),
       note,
     });
