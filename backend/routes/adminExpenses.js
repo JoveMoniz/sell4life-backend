@@ -6,6 +6,7 @@ import Vendor from '../models/vendor.js';
 import authMiddleware from '../middleware/authMiddleware.js';
 import adminMiddleware from '../middleware/adminMiddleware.js';
 import { startOfWeek } from '../utils/vendorOrderMetrics.js';
+import { recordStripeFeeLossOnce, recordGoodwillExpense, recordDisputeFeeOnce } from '../utils/platformExpense.js';
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -119,6 +120,85 @@ router.post('/', async (req, res) => {
     res.json({ entry });
   } catch (err) {
     console.error('POST /admin/expenses error:', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+/* ======================================================
+   POST /api/admin/expenses/backfill  — one-off historical sweep
+   Walks every order that predates this ledger and writes the same three
+   auto-tracked entry types the live code paths write going forward —
+   reuses the exact same helpers (and their dedup guards), so running this
+   more than once, or alongside live traffic, never double-counts. Safe to
+   re-run any time (e.g. after an older order's data gets corrected).
+====================================================== */
+router.post('/backfill', async (req, res) => {
+  try {
+    let stripeFeeChecked = 0;
+    let goodwillChecked = 0;
+    let disputeChecked = 0;
+    const before = await PlatformExpense.countDocuments({});
+
+    // 1. Stripe fee lost on any order that was ever refunded/cancelled in
+    // any way — same signal set used throughout vendorBalance.js/adminVendors.js.
+    const refundedOrders = await Order.find({
+      $or: [
+        { paymentStatus: { $in: ['refunded', 'partially_refunded', 'refund_scheduled', 'refund_processing'] } },
+        { 'items.status': 'Cancelled' },
+        { 'items.refundedQuantity': { $gt: 0 } },
+        { 'items.refundedAmount': { $gt: 0 } },
+        { 'items.returnQuantity': { $gt: 0 } },
+      ],
+    }).select('total stripeFeeAmount');
+
+    for (const order of refundedOrders) {
+      await recordStripeFeeLossOnce(order);
+      stripeFeeChecked++;
+    }
+
+    // 2. Every platform-paid goodwill refund already processed historically.
+    const goodwillOrders = await Order.find({
+      'items.goodwillRefund': true,
+      'items.goodwillPaidBy': 'platform',
+      'items.refundedAmount': { $gt: 0 },
+    }).select('items');
+
+    for (const order of goodwillOrders) {
+      for (const item of order.items) {
+        if (item.goodwillRefund && item.goodwillPaidBy === 'platform' && Number(item.refundedAmount) > 0) {
+          await recordGoodwillExpense({
+            orderId: order._id,
+            vendorId: item.vendorId,
+            itemId: item._id,
+            amount: Number(item.refundedAmount),
+            note: `Goodwill refund for "${item.name}" (backfilled)`,
+          });
+          goodwillChecked++;
+        }
+      }
+    }
+
+    // 3. Every dispute Stripe has ever opened on this account.
+    const disputeOrders = await Order.find({ 'disputes.0': { $exists: true } }).select('disputes');
+    for (const order of disputeOrders) {
+      for (const dispute of order.disputes) {
+        await recordDisputeFeeOnce({
+          orderId: order._id,
+          stripeDisputeId: dispute.stripeDisputeId,
+          amount: dispute.stripeFee ?? 15,
+        });
+        disputeChecked++;
+      }
+    }
+
+    const after = await PlatformExpense.countDocuments({});
+
+    res.json({
+      created: after - before,
+      checked: { stripeFeeChecked, goodwillChecked, disputeChecked },
+    });
+  } catch (err) {
+    console.error('POST /admin/expenses/backfill error:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });

@@ -234,6 +234,7 @@ async function processGoodwillRefunds(now) {
           await recordGoodwillExpense({
             orderId: order._id,
             vendorId: item.vendorId,
+            itemId: item._id,
             amount,
             note: `Goodwill refund for "${item.name}"`,
           });
