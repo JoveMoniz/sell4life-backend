@@ -28,6 +28,7 @@ import {
 } from '../utils/returnLogic.js';
 import { pushItemHistory, pushUniqueHistory } from '../utils/historyLogic.js';
 import { escapeRegex } from '../utils/searchRegex.js';
+import { startOfWeek } from '../utils/vendorOrderMetrics.js';
 
 import express from 'express';
 import mongoose from 'mongoose';
@@ -95,12 +96,37 @@ router.get('/', authMiddleware, adminMiddleware, async (req, res) => {
   try {
     const q = typeof req.query.q === 'string' ? req.query.q : '';
     const status = typeof req.query.status === 'string' ? req.query.status : 'all';
+    const period = typeof req.query.period === 'string' ? req.query.period : 'all';
     const page = req.query.page || 1;
 
     const limit = 20;
     const skip = (page - 1) * limit;
 
     let filter = {};
+
+    /* ===============================
+       PERIOD FILTER
+    =============================== */
+    const VALID_PERIODS = ['today', 'week', 'month', 'quarter', 'rolling12', 'year'];
+    if (VALID_PERIODS.includes(period)) {
+      const now = new Date();
+      let periodStart;
+      if (period === 'today') {
+        periodStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      } else if (period === 'week') {
+        periodStart = startOfWeek(now);
+      } else if (period === 'month') {
+        periodStart = new Date(now.getFullYear(), now.getMonth(), 1);
+      } else if (period === 'quarter') {
+        const q3 = Math.floor(now.getMonth() / 3);
+        periodStart = new Date(now.getFullYear(), q3 * 3, 1);
+      } else if (period === 'rolling12') {
+        periodStart = new Date(now); periodStart.setFullYear(periodStart.getFullYear() - 1);
+      } else if (period === 'year') {
+        periodStart = new Date(now.getFullYear(), 0, 1);
+      }
+      filter.createdAt = { $gte: periodStart };
+    }
 
     /* ===============================
        SEARCH (ID OR EMAIL)
