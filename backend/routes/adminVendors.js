@@ -460,6 +460,12 @@ router.get('/:id/transactions', async (req, res) => {
     let totalVat = 0;
     let totalStripeFees = 0;
     let totalShipping = 0;
+    // Tracks which orders actually contributed a row for the selected type
+    // filter — `type=sales`/`type=refunds` used to leave "Showing X of Y
+    // orders" frozen at the period's full order count, because that count
+    // was computed from `ordersRaw` alone, never from what was actually
+    // pushed to `transactions`.
+    const includedOrderIds = new Set();
 
     // Founding Seller status for this vendor — used below to floor a free-promo
     // order's commission at its real Stripe cost, same rule applied to the
@@ -584,11 +590,13 @@ router.get('/:id/transactions', async (req, res) => {
           totalCommission += commission;
           totalVat        += vatAmount;
           totalStripeFees += vendorStripeFee;
+          includedOrderIds.add(String(order._id));
         }
       } else if (type === 'refunds') {
         refundEntries.forEach(e => {
           transactions.push(e);
           if (!e.pending) totalRefunds += Math.abs(e.amount);
+          includedOrderIds.add(String(order._id));
         });
       } else {
         // Commission is charged on what the platform actually kept (net of
@@ -612,11 +620,13 @@ router.get('/:id/transactions', async (req, res) => {
             totalCommission += commission;
             totalVat        += vatAmount;
             totalStripeFees += vendorStripeFee;
+            includedOrderIds.add(String(order._id));
           }
         }
         refundEntries.forEach(e => {
           transactions.push(e);
           if (!e.pending) totalRefunds += Math.abs(e.amount);
+          includedOrderIds.add(String(order._id));
         });
       }
 
@@ -640,6 +650,7 @@ router.get('/:id/transactions', async (req, res) => {
             pending: isPending, chargebackStatus: disp.status,
           });
           if (isLost) totalRefunds += disputeShare;
+          includedOrderIds.add(String(order._id));
         });
       }
     }
@@ -685,7 +696,7 @@ router.get('/:id/transactions', async (req, res) => {
       },
       period:      period || 'all',
       truncated,
-      showing:     ordersRaw.length,
+      showing:     includedOrderIds.size,
       totalOrders: totalMatchingOrders,
       balance,
     });

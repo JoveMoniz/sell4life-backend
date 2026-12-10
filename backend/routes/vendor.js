@@ -475,6 +475,12 @@ router.get('/transactions', authMiddleware, requireApprovedVendor, requireTier('
     let totalVat = 0;
     let totalShipping = 0;
     let totalStripeFees = 0;
+    // Tracks which orders actually contributed a row for the selected type
+    // filter — `type=sales`/`type=refunds` used to leave "Showing X of Y
+    // orders" frozen at the period's full order count, because that count
+    // was computed from `ordersRaw` alone, never from what was actually
+    // pushed to `transactions`.
+    const includedOrderIds = new Set();
 
     const feeCfg = await getFeeConfig();
     const foundingStatus = await getFoundingSellerStatus(vendor);
@@ -639,6 +645,7 @@ router.get('/transactions', authMiddleware, requireApprovedVendor, requireTier('
           totalCommission += commission;
           totalVat        += vatAmount;
           totalStripeFees += vendorStripeFee;
+          includedOrderIds.add(String(order._id));
         }
       } else if (type === 'refunds') {
         // Refunds tab: individual refund items only (no commission rows)
@@ -646,6 +653,7 @@ router.get('/transactions', authMiddleware, requireApprovedVendor, requireTier('
           transactions.push(e);
           // Only count in totalRefunds when money has actually moved
           if (!e.pending) totalRefunds += Math.abs(e.amount);
+          includedOrderIds.add(String(order._id));
         });
       } else {
         // All tab: only show "Order received" if not fully returned
@@ -676,10 +684,12 @@ router.get('/transactions', authMiddleware, requireApprovedVendor, requireTier('
           totalCommission += commission;
           totalVat        += vatAmount;
           totalStripeFees += vendorStripeFee;
+          includedOrderIds.add(String(order._id));
         }
         refundEntries.forEach(e => {
           transactions.push(e);
           if (!e.pending) totalRefunds += Math.abs(e.amount);
+          includedOrderIds.add(String(order._id));
         });
       }
 
@@ -715,6 +725,7 @@ router.get('/transactions', authMiddleware, requireApprovedVendor, requireTier('
           });
 
           if (isLost) totalRefunds += disputeShare;
+          includedOrderIds.add(String(order._id));
         });
       }
     }
@@ -758,7 +769,7 @@ router.get('/transactions', authMiddleware, requireApprovedVendor, requireTier('
       },
       period:     period || 'all',
       truncated,
-      showing:    ordersRaw.length,
+      showing:    includedOrderIds.size,
       totalOrders: totalMatchingOrders,
     });
   } catch (err) {
