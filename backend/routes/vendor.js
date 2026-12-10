@@ -791,9 +791,10 @@ router.get('/payouts', authMiddleware, requireApprovedVendor, async (req, res) =
     const payoutFilter = { vendorId };
     if (periodStart) payoutFilter.requestedAt = { $gte: periodStart };
 
-    const [balance, payouts, pendingRequest, foundingStatus] = await Promise.all([
+    const [balance, payouts, payoutsTotal, pendingRequest, foundingStatus] = await Promise.all([
       computeVendorBalance(vendorId),
       Payout.find(payoutFilter).sort({ createdAt: -1 }).limit(50),
+      Payout.countDocuments(payoutFilter),
       Payout.findOne({ vendorId, status: 'requested' }),
       getFoundingSellerStatus(vendor),
     ]);
@@ -890,6 +891,7 @@ router.get('/payouts', authMiddleware, requireApprovedVendor, async (req, res) =
       taxInfoCompletedAt: vendor.taxInfoCompletedAt || null,
       period: period || 'all',
       periodStats,
+      payoutsTotal,
       displayCurrency,
       payouts: payouts.map(p => ({
         _id: p._id,
