@@ -149,7 +149,7 @@ router.post('/backfill', async (req, res) => {
         { 'items.refundedAmount': { $gt: 0 } },
         { 'items.returnQuantity': { $gt: 0 } },
       ],
-    }).select('total stripeFeeAmount refundedAt updatedAt createdAt items.refundedAt');
+    }).select('total stripeFeeAmount refundedAt updatedAt createdAt items.refundedAt items.refundedAmount items.refundedQuantity items.status items.price items.quantity');
 
     for (const order of refundedOrders) {
       // Prefer the order's own refund timestamp; fall back to the latest

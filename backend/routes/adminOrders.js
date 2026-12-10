@@ -1624,13 +1624,16 @@ router.post('/:id/items/:itemId/refund', authMiddleware, adminMiddleware, async 
       stripeRefundId = stripeRefund.id;
     }
 
-    await recordStripeFeeLossOnce(order);
-
     item.refundedQuantity = Number(item.refundedQuantity || 0) + refundQty;
     item.refundedAmount   = Number(item.refundedAmount || 0) + refund.total;
     item.refundedAt       = new Date();
 
     item.refundStatus = item.refundedQuantity >= item.quantity ? 'processed' : 'partially_refunded';
+
+    // Called after the item update above so it sees this item's final
+    // refundedAmount — recordStripeFeeLossOnce prorates the lost fee to
+    // however much of the order has actually been refunded so far.
+    await recordStripeFeeLossOnce(order);
 
     order.paymentStatus = order.items.every((i) => i.refundStatus === 'processed')
       ? 'refunded'
