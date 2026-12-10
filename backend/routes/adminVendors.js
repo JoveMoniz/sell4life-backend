@@ -117,6 +117,7 @@ router.get('/', async (req, res) => {
       pagination: {
         page,
         pages: Math.ceil(total / limit),
+        total,
       },
     });
   } catch (error) {
