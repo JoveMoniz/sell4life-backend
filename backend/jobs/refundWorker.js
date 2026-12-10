@@ -373,8 +373,6 @@ export function startRefundWorker() {
           // save stripe refund id
           order.stripeRefundId = refund.id;
 
-          await recordStripeFeeLossOnce(order);
-
           // ============================================
           // CLEAN VENDOR ORDERS
           // ============================================
@@ -418,6 +416,12 @@ export function startRefundWorker() {
               item.refundStatus = 'processed';
             }
           });
+
+          // Called after the item updates above so it sees every item's
+          // final refundedAmount/status — this is a full-order refund, so
+          // the whole fee is lost, but recordStripeFeeLossOnce recomputes
+          // that from current item state rather than assuming 100%.
+          await recordStripeFeeLossOnce(order);
 
           // ============================================
           // HISTORY (NO DUPLICATES)
