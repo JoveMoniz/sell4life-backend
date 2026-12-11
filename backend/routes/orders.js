@@ -744,6 +744,64 @@ router.get('/:id', authMiddleware, async (req, res) => {
 });
 
 /* ======================================================
+   CUSTOMER CONFIRMS RECEIPT
+   Lets the buyer mark an item Delivered themselves — the only other ways
+   this happens today are the vendor's own manual "Mark Delivered" click
+   (which only reflects the vendor's belief, not verified fact — a vendor
+   has no more first-hand knowledge of delivery than we do) or CJ's courier
+   tracking sync (which can lag real-world delivery by days). The buyer who
+   actually has the item in hand is the one party who genuinely knows.
+====================================================== */
+
+router.patch('/:id/items/:itemId/confirm-received', authMiddleware, async (req, res) => {
+  if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+    return res.status(400).json({ error: 'Invalid order id' });
+  }
+
+  try {
+    const order = await Order.findById(req.params.id);
+
+    if (!order || String(order.user) !== String(req.user.id)) {
+      return res.status(403).json({ error: 'Not allowed' });
+    }
+
+    const item = findOrderItem(order, req.params.itemId);
+
+    if (!item) {
+      return res.status(404).json({ error: 'Item not found' });
+    }
+
+    // Same single valid transition the vendor's own manual "Mark Delivered"
+    // action enforces (vendor.js) — can't confirm receipt of something that
+    // was never actually shipped.
+    if (item.status !== 'Shipped') {
+      return res.status(400).json({ error: `Cannot confirm receipt from status: ${item.status}` });
+    }
+
+    item.status = 'Delivered';
+    item.deliveredAt = new Date();
+
+    const vendorOrder = order.vendorOrders.find(
+      (vo) => String(vo.vendorId) === String(item.vendorId)
+    );
+    if (vendorOrder) {
+      const vendorItems = order.items.filter((i) => String(i.vendorId) === String(item.vendorId));
+      vendorOrder.status = getDerivedVendorStatus(vendorOrder, vendorItems);
+    }
+
+    pushUniqueHistory(order, 'Delivered', `Buyer confirmed receipt of ${item.name}`);
+    order.status = getDerivedOrderStatus(order);
+
+    await order.save();
+
+    res.json(normalizeOrder(order));
+  } catch (err) {
+    console.error('CONFIRM RECEIPT ERROR:', err);
+    res.status(500).json({ error: 'Could not confirm receipt' });
+  }
+});
+
+/* ======================================================
    CUSTOMER REQUEST CANCEL
    ORDER-LEVEL FOR NOW
 ====================================================== */
