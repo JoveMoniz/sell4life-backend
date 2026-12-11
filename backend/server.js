@@ -26,6 +26,7 @@ import { startRefundWorker } from './jobs/refundWorker.js';
 import { startVendorPayoutWorker } from './jobs/vendorPayoutWorker.js';
 import { startCjProductSyncWorker } from './jobs/cjProductSyncWorker.js';
 import { startCjOrderStatusSyncWorker } from './jobs/cjOrderStatusSyncWorker.js';
+import { startCjDisputeStatusSyncWorker } from './jobs/cjDisputeStatusSyncWorker.js';
 import { startAnalyticsRollupWorker } from './jobs/analyticsRollupWorker.js';
 import { startSellerInviteWorker } from './jobs/sellerInviteWorker.js';
 import authRoute from './routes/auth.js';
@@ -388,6 +389,7 @@ mongoose
     startVendorPayoutWorker();
     startCjProductSyncWorker();
     startCjOrderStatusSyncWorker();
+    startCjDisputeStatusSyncWorker();
     startAnalyticsRollupWorker();
     startSellerInviteWorker();
   });

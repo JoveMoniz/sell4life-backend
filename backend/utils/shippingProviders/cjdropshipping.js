@@ -396,9 +396,42 @@ const cjProvider = {
         if (resp.status === 401) invalidateToken(credential);
         return { error: data?.message || `CJ dispute creation failed (HTTP ${resp.status})` };
       }
-      return { success: true };
+      // lineItemId returned so the caller can store it — it's the only
+      // handle the status-sync worker has to match this case back to this
+      // exact item later, since CJ never echoes businessDisputeId anywhere.
+      return { success: true, lineItemId };
     } catch (err) {
       console.error('[cjdropshipping] createReturnDispute failed:', err.message);
+      return { error: err.message };
+    }
+  },
+
+  // Lists CJ's dispute case(s) for a given CJ order — used by
+  // jobs/cjDisputeStatusSyncWorker.js to check whether a case opened via
+  // createReturnDispute() above has been resolved yet. Queried one orderId
+  // at a time (not globally/by date range) for the same reason
+  // getOrderStatusBatch below does: this worker only ever needs to re-check
+  // orders it already knows about.
+  // Returns: { list: [...] } | { error }
+  async getDisputeListForOrder(cjOrderId, credential) {
+    if (!cjOrderId) return { error: 'Missing cjOrderId' };
+    const accessToken = await resolveToken(credential);
+    if (!accessToken) return { error: 'Could not obtain CJ access token' };
+
+    try {
+      await rateLimitWait();
+      const resp = await fetch(
+        `${CJ_BASE}/disputes/getDisputeList?${new URLSearchParams({ orderId: cjOrderId, pageNum: 1, pageSize: 50 })}`,
+        { headers: { 'CJ-Access-Token': accessToken } }
+      );
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || data?.code !== 200) {
+        if (resp.status === 401) invalidateToken(credential);
+        return { error: data?.message || `CJ getDisputeList failed (HTTP ${resp.status})` };
+      }
+      return { list: data?.data?.list || [] };
+    } catch (err) {
+      console.error('[cjdropshipping] getDisputeListForOrder failed:', err.message);
       return { error: err.message };
     }
   },

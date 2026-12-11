@@ -66,9 +66,19 @@ const orderItemSchema = new mongoose.Schema({
   // cjDisputeStatus 'failed' means we never actually opened a case — same
   // "vendor must handle it manually" meaning as cjOrderStatus 'failed' above.
   cjDisputeBusinessId: { type: String, default: '' },
+  // CJ's own id for the matching line item on this dispute's order — CJ
+  // never echoes businessDisputeId back on anything, so this is the only
+  // reliable handle the status-sync worker (jobs/cjDisputeStatusSyncWorker.js)
+  // has to match a resolved case in getDisputeList back to this exact item,
+  // on an order that may carry more than one disputed line item.
+  cjDisputeLineItemId: { type: String, default: '' },
   cjDisputeStatus: { type: String, default: '' },
   cjDisputeError: { type: String, default: '' },
   cjDisputeOpenedAt: Date,
+  // Set once the sync worker sees CJ mark the case resolved.
+  cjDisputeOutcome: { type: String, default: '' }, // 'refund' | 'reissue' | 'reject' | ''
+  cjDisputeRefundAmount: { type: Number, default: 0 }, // USD, as CJ itself reports it
+  cjDisputeResolvedAt: Date,
 
   taxAmount: { type: Number, default: 0, min: 0 },
   shippingAmount: { type: Number, default: 0, min: 0 },

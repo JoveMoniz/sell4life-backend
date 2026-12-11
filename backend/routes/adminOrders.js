@@ -345,6 +345,24 @@ router.post('/cj-status-sync-run', authMiddleware, adminMiddleware, async (req, 
 });
 
 /* ======================================================
+   TEMPORARY — MANUALLY TRIGGER THE CJ DISPUTE STATUS SYNC
+   Same purpose as /cj-status-sync-run above, for cjDisputeStatusSyncWorker —
+   lets a specific test dispute's resolution be checked without waiting for
+   the next 2h tick. Remove once the worker has been confirmed working for
+   a while.
+====================================================== */
+router.post('/cj-dispute-sync-run', authMiddleware, adminMiddleware, async (req, res) => {
+  try {
+    const { processCjDisputeStatusSync } = await import('../jobs/cjDisputeStatusSyncWorker.js');
+    const summary = await processCjDisputeStatusSync();
+    res.json(summary);
+  } catch (err) {
+    console.error('Manual CJ dispute status sync error:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+/* ======================================================
    ONE-OFF — BACKFILL STALE vendorOrders[].status
    order.vendorOrders[].status is a stored field, not derived on read —
    it only got recomputed on buyer-initiated cancel/return actions, so any
