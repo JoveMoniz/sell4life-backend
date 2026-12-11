@@ -5,6 +5,10 @@
 
 import { pushUniqueHistory, pushItemHistory } from './historyLogic.js';
 import { getDerivedOrderStatus } from './orderLogic.js';
+import cjProvider from './shippingProviders/cjdropshipping.js';
+import { decryptCredential } from './shippingProviders/registry.js';
+import Vendor from '../models/vendor.js';
+import Product from '../models/product.js';
 
 // ======================================================
 // FIND HELPERS
@@ -207,6 +211,79 @@ export function applyReturnApproval(order, item, quantity, adminOrVendorId) {
   order.status = getDerivedOrderStatus(order);
 
   return order;
+}
+
+// ======================================================
+// AUTO-TRIGGER CJ RETURN DISPUTE
+// Called (fire-and-forget, never awaited by the response) by both the admin
+// and vendor approve-return routes, right after their own order.save() —
+// CJ has no plain "create return" endpoint, only a dispute/ticket flow that
+// CJ support reviews and decides manually (refund/reissue/reject), so this
+// only ever auto-OPENS the case, it can never auto-complete a refund. Any
+// problem along the way (not CJ-sourced, no credentials connected, auth
+// failure, unmatched line item) is recorded on the item so the vendor falls
+// back to opening it manually in their own CJ dashboard — same fail-open
+// convention as the CJ auto-order-creation path in stripeWebhook.js. This
+// must never block or fail the buyer-facing return approval itself.
+// ======================================================
+
+export async function triggerCjReturnDispute(order, item, approvedQty) {
+  // Not a real CJ order (never auto-created, or auto-order creation itself
+  // already failed) — nothing on CJ's side to dispute.
+  if (!item.cjOrderId || item.cjOrderStatus === 'failed') return;
+
+  try {
+    const vendor = await Vendor.findById(item.vendorId).select('type supplierCredentials').lean();
+    const rawCred = vendor?.supplierCredentials?.cjdropshipping;
+    if (!vendor || vendor.type !== 'professional' || !rawCred) return; // not CJ-connected
+
+    const product = await Product.findById(item.productId).select('variants').lean();
+    const variants = product?.variants || [];
+    // Same matching caution as createOrder()/the CJ auto-order creation in
+    // stripeWebhook.js — only guess the variant when there's genuinely no
+    // other choice (0 or 1 variants total).
+    const matched = item.variantSku
+      ? variants.find(v => v.sku && v.sku.trim() === String(item.variantSku).trim())
+      : null;
+    const cjVid = matched?.cjVid || (variants.length <= 1 ? variants.find(v => v.cjVid)?.cjVid : null);
+
+    const credential = decryptCredential(rawCred);
+    // The only handle we're ever given back for this case — CJ's own
+    // create response is just success:true, no dispute id of its own.
+    const businessDisputeId = `${item.cjOrderId}-${item._id}-${Date.now()}`;
+
+    const result = await cjProvider.createReturnDispute({
+      cjOrderId: item.cjOrderId,
+      cjVid,
+      quantity: approvedQty,
+      gbpPrice: item.price,
+      reasonCategory: item.returnReasonCategory,
+      reasonText: item.returnReason,
+      businessDisputeId,
+    }, credential);
+
+    if (result?.error) {
+      item.cjDisputeStatus = 'failed';
+      item.cjDisputeError = result.error;
+      console.warn(`[cj-return-dispute] failed for item ${item._id}:`, result.error);
+    } else {
+      item.cjDisputeBusinessId = businessDisputeId;
+      item.cjDisputeStatus = 'opened';
+      item.cjDisputeOpenedAt = new Date();
+      console.log(`[cj-return-dispute] opened for item ${item._id}: ${businessDisputeId}`);
+    }
+
+    order.markModified('items');
+    await order.save();
+  } catch (err) {
+    console.warn('[cj-return-dispute] unexpected error:', err.message);
+    try {
+      item.cjDisputeStatus = 'failed';
+      item.cjDisputeError = `Unexpected error opening CJ dispute — handle manually (${err.message})`;
+      order.markModified('items');
+      await order.save();
+    } catch (_) { /* nothing more we can do */ }
+  }
 }
 
 // ======================================================

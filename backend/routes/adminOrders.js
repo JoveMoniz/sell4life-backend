@@ -25,6 +25,7 @@ import {
   applyReturnRejection,
   validateMarkItemReturned,
   applyMarkItemReturned,
+  triggerCjReturnDispute,
 } from '../utils/returnLogic.js';
 import { pushItemHistory, pushUniqueHistory } from '../utils/historyLogic.js';
 import { escapeRegex } from '../utils/searchRegex.js';
@@ -1854,6 +1855,7 @@ router.patch('/:id/items/:itemId/approve-return', authMiddleware, adminMiddlewar
     const check = validateReturnApproval(order, item, quantity);
     if (!check.ok) return res.status(400).json({ error: check.error });
 
+    const approvedQty = Number(quantity || item.returnRequestedQuantity || 0);
     applyReturnApproval(order, item, quantity, req.user._id);
     await order.save();
 
@@ -1862,6 +1864,9 @@ router.patch('/:id/items/:itemId/approve-return', authMiddleware, adminMiddlewar
     if (buyerEmail) {
       mailReturnStatusChange({ to: buyerEmail, orderRef: order.shortId || order._id, itemName: item.name, approved: true }).catch(() => {});
     }
+
+    // Fire-and-forget — never blocks this response, see returnLogic.js.
+    triggerCjReturnDispute(order, item, approvedQty).catch(() => {});
 
     res.json({ success: true, returnStatus: item.returnStatus });
   } catch (err) {
