@@ -58,6 +58,18 @@ const orderItemSchema = new mongoose.Schema({
   cjOrderError: { type: String, default: '' },
   cjOrderCreatedAt: Date,
 
+  // CJ dispute — auto-opened against the matching CJ order when a buyer's
+  // return for this item is approved (see utils/returnLogic.js's
+  // triggerCjReturnDispute). CJ's own dispute/create response never returns
+  // a dispute id, only success:true, so businessDisputeId (ours, sent on
+  // the request) is the only key we have to ever look this case up again.
+  // cjDisputeStatus 'failed' means we never actually opened a case — same
+  // "vendor must handle it manually" meaning as cjOrderStatus 'failed' above.
+  cjDisputeBusinessId: { type: String, default: '' },
+  cjDisputeStatus: { type: String, default: '' },
+  cjDisputeError: { type: String, default: '' },
+  cjDisputeOpenedAt: Date,
+
   taxAmount: { type: Number, default: 0, min: 0 },
   shippingAmount: { type: Number, default: 0, min: 0 },
   discountAmount: { type: Number, default: 0, min: 0 },

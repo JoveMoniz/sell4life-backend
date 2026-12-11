@@ -6,6 +6,7 @@
 // ======================================================
 
 import { registerProvider, getCached, setCached, cacheKey } from './registry.js';
+import { getRates } from '../exchangeRates.js';
 
 const CJ_BASE        = 'https://developers.cjdropshipping.com/api2.0/v1';
 const CJ_AUTH_URL    = `${CJ_BASE}/authentication/getAccessToken`;
@@ -72,6 +73,12 @@ async function throttledPost(url, token, body, extraHeaders = {}) {
 
 async function throttledFetch(token, body) {
   return throttledPost(CJ_FREIGHT_URL, token, body);
+}
+
+async function rateLimitWait() {
+  const gap = _lastCall + RATE_LIMIT_MS - Date.now();
+  if (gap > 0) await new Promise(r => setTimeout(r, gap));
+  _lastCall = Date.now();
 }
 
 const cjProvider = {
@@ -277,6 +284,121 @@ const cjProvider = {
       return { success: true };
     } catch (err) {
       console.error('[cjdropshipping] cancelOrder failed:', err.message);
+      return { error: err.message };
+    }
+  },
+
+  // Opens a CJ dispute (their only API for a post-delivery return/refund —
+  // there is no plain "create return" endpoint) against the matching CJ
+  // order, requesting a refund. CJ's docs say disputes can only be opened
+  // via this API for orders that were themselves created via the API,
+  // which is always true here since every cjOrderId comes from createOrder()
+  // above. CJ reviews and decides the outcome manually on their side — this
+  // only ever auto-opens the case, it can't auto-complete a refund.
+  //
+  // input: { cjOrderId, cjVid, quantity, gbpPrice, reasonCategory, reasonText,
+  //   businessDisputeId } — cjVid is the same CJ variant id already used to
+  //   place the order (Product.variants[].cjVid), used here to find which of
+  //   the order's CJ line items this return actually corresponds to.
+  //   businessDisputeId must be unique and is the ONLY handle we're ever
+  //   given back for this case — CJ's create response is just success:true,
+  //   no dispute id — so the caller should generate and store it before
+  //   calling this.
+  // Returns: { success: true } | { error }
+  async createReturnDispute(input, credential) {
+    const { cjOrderId, cjVid, quantity = 1, gbpPrice = 0, reasonCategory, reasonText, businessDisputeId } = input;
+    if (!cjOrderId || !businessDisputeId) return { error: 'Missing cjOrderId or businessDisputeId' };
+
+    const accessToken = await resolveToken(credential);
+    if (!accessToken) return { error: 'Could not obtain CJ access token' };
+
+    // 1. Find which CJ line item this is — same "only guess when there's
+    // genuinely no other choice" caution as the vid fallback in
+    // createOrder()/the CJ auto-order creation in stripeWebhook.js.
+    let lineItemId;
+    try {
+      await rateLimitWait();
+      const resp = await fetch(
+        `${CJ_BASE}/disputes/disputeProducts?orderId=${encodeURIComponent(cjOrderId)}`,
+        { headers: { 'CJ-Access-Token': accessToken } }
+      );
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || data?.code !== 200) {
+        if (resp.status === 401) invalidateToken(credential);
+        return { error: data?.message || `CJ disputeProducts failed (HTTP ${resp.status})` };
+      }
+      const products = data?.data?.productInfoList || [];
+      const eligible = products.filter(p => p.canChoose);
+      const matched = cjVid ? eligible.find(p => String(p.cjVariantId) === String(cjVid)) : null;
+      const chosen = matched || (eligible.length === 1 ? eligible[0] : null);
+      if (!chosen) return { error: 'Could not match this item to a CJ line item eligible for dispute' };
+      lineItemId = chosen.lineItemId;
+    } catch (err) {
+      return { error: err.message };
+    }
+
+    // CJ's price field is always USD regardless of what the buyer actually
+    // paid in — this is reporting cost/value to the supplier, so it uses
+    // the raw mid-market rate, never the buyer-facing marked-up display rate.
+    let usdPrice = Number(gbpPrice) || 0;
+    try {
+      const rates = await getRates();
+      if (rates?.USD) usdPrice = Math.round(Number(gbpPrice) * rates.USD * 100) / 100;
+    } catch (_) { /* fall back to the raw GBP figure rather than block the dispute */ }
+
+    // 2. Confirm eligibility and get the real reason list — CJ returns this
+    // dynamically per order/line item, it's never a fixed global enum we
+    // could hardcode.
+    let disputeReasonId;
+    try {
+      const resp = await throttledPost(`${CJ_BASE}/disputes/disputeConfirmInfo`, accessToken, {
+        orderId: cjOrderId,
+        productInfoList: [{ lineItemId, quantity, price: usdPrice }],
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || data?.code !== 200) {
+        if (resp.status === 401) invalidateToken(credential);
+        return { error: data?.message || `CJ disputeConfirmInfo failed (HTTP ${resp.status})` };
+      }
+      const reasons = data?.data?.disputeReasonList || [];
+      if (!reasons.length) return { error: 'CJ returned no valid dispute reasons for this order' };
+
+      // Keyword-match our own return-reason category onto CJ's own
+      // wording — falls back to the first offered reason rather than
+      // failing outright: the case still needs opening either way, a
+      // close-enough reason beats no dispute at all.
+      const pattern = reasonCategory === 'faulty_damaged_wrong_misdescribed'
+        ? /damag|defect|wrong|not as described|faulty|quality/i
+        : /change|no longer|mind|unwanted|don'?t like/i;
+      const best = reasons.find(r => pattern.test(r.reasonName || '')) || reasons[0];
+      disputeReasonId = best.disputeReasonId;
+    } catch (err) {
+      return { error: err.message };
+    }
+
+    // 3. Actually open the case. expectType 1 = Refund (never 2/Reissue — a
+    // return is going back, not being replaced). refundType 1 = balance,
+    // credited to the vendor's own CJ account — CJ's docs don't explain
+    // what refundType 2/"platform" means, and the vendor's CJ account is
+    // who's genuinely out the money here.
+    try {
+      const resp = await throttledPost(`${CJ_BASE}/disputes/create`, accessToken, {
+        businessDisputeId,
+        orderId: cjOrderId,
+        disputeReasonId,
+        expectType: 1,
+        refundType: 1,
+        messageText: String(reasonText || 'Buyer-requested return, approved by seller').slice(0, 500),
+        productInfoList: [{ lineItemId, quantity, price: usdPrice }],
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || data?.code !== 200 || data?.data !== true) {
+        if (resp.status === 401) invalidateToken(credential);
+        return { error: data?.message || `CJ dispute creation failed (HTTP ${resp.status})` };
+      }
+      return { success: true };
+    } catch (err) {
+      console.error('[cjdropshipping] createReturnDispute failed:', err.message);
       return { error: err.message };
     }
   },

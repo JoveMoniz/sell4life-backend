@@ -26,6 +26,7 @@ import {
   validateMarkItemReturned,
   applyMarkItemReturned,
   calculateItemRefundAmount,
+  triggerCjReturnDispute,
 } from '../utils/returnLogic.js';
 
 import { pushUniqueHistory, pushItemHistory } from '../utils/historyLogic.js';
@@ -3052,6 +3053,7 @@ router.patch(
         });
       }
 
+      const approvedQty = Number(quantity || item.returnRequestedQuantity || 0);
       applyReturnApproval(order, item, quantity, req.user._id);
 
       const vendorOrder = order.vendorOrders.find(
@@ -3059,6 +3061,9 @@ router.patch(
       );
 
       await order.save();
+
+      // Fire-and-forget — never blocks this response, see returnLogic.js.
+      triggerCjReturnDispute(order, item, approvedQty).catch(() => {});
 
       res.json({
         success: true,
