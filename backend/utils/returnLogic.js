@@ -268,6 +268,7 @@ export async function triggerCjReturnDispute(order, item, approvedQty) {
       console.warn(`[cj-return-dispute] failed for item ${item._id}:`, result.error);
     } else {
       item.cjDisputeBusinessId = businessDisputeId;
+      item.cjDisputeLineItemId = result.lineItemId || '';
       item.cjDisputeStatus = 'opened';
       item.cjDisputeOpenedAt = new Date();
       console.log(`[cj-return-dispute] opened for item ${item._id}: ${businessDisputeId}`);
