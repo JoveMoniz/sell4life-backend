@@ -266,7 +266,7 @@ router.post('/webhook', express.raw({ type: 'application/json' }), async (req, r
           items,
           vendorOrders,
           subtotal: orderSubtotal,
-          shippingAmount: orderShipping,
+          shipping: orderShipping,
           total: gbpTotal,
           status: 'Pending',
           paymentStatus: 'paid',
