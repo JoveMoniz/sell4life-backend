@@ -41,7 +41,7 @@ import Payout from '../models/payout.js';
 import Conversation from '../models/conversation.js';
 
 import authMiddleware from '../middleware/authMiddleware.js';
-import { mailOrderShipped, mailOrderCancelled, mailCancelHeld, sendMail } from '../utils/email.js';
+import { mailOrderShipped, mailOrderCancelled, mailCancelHeld, mailReturnStatusChange, sendMail } from '../utils/email.js';
 import stripe from '../config/stripe.js';
 
 // Shipping cost providers (registers CJ at import time)
@@ -3062,6 +3062,17 @@ router.patch(
 
       await order.save();
 
+      const buyerEmail = order.email || (await order.populate('user', 'email').then(o => o.user?.email).catch(() => null));
+      if (buyerEmail) {
+        mailReturnStatusChange({
+          to: buyerEmail,
+          orderRef: order.shortId || order._id,
+          itemName: item.name,
+          approved: true,
+          isCjFulfilled: !!item.cjOrderId,
+        }).catch(() => {});
+      }
+
       // Fire-and-forget — never blocks this response, see returnLogic.js.
       triggerCjReturnDispute(order, item, approvedQty).catch(() => {});
 
@@ -3131,6 +3142,17 @@ router.patch(
       );
 
       await order.save();
+
+      const buyerEmail = order.email || (await order.populate('user', 'email').then(o => o.user?.email).catch(() => null));
+      if (buyerEmail) {
+        mailReturnStatusChange({
+          to: buyerEmail,
+          orderRef: order.shortId || order._id,
+          itemName: item.name,
+          approved: false,
+          reason,
+        }).catch(() => {});
+      }
 
       res.json({
         success: true,
