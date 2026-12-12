@@ -320,13 +320,21 @@ export function mailVendorStatusChange({ to, storeName, status }) {
   });
 }
 
-export function mailReturnStatusChange({ to, orderRef, itemName, approved, reason }) {
+export function mailReturnStatusChange({ to, orderRef, itemName, approved, reason, isCjFulfilled }) {
   const heading = approved ? 'Return approved' : 'Return request update';
   const intro   = approved
     ? `Good news — your return request for <strong>${itemName}</strong> on order <strong>${orderRef}</strong> has been approved.`
     : `We've reviewed your return request for <strong>${itemName}</strong> on order <strong>${orderRef}</strong>.`;
+  // CJ-fulfilled items go through a supplier dispute before we know whether
+  // the item needs to be physically sent back (and if so, where) — telling
+  // the buyer to post it immediately, before that's decided, has them
+  // shipping to an address we don't have yet. Non-CJ (vendor's own stock)
+  // returns go straight back to the vendor, so the original instruction
+  // still applies there.
   const detail  = approved
-    ? `<p style="margin:10px 0;color:#374151">Please send the item back using a tracked service. A refund will be processed once the item is received and inspected.</p>`
+    ? (isCjFulfilled
+        ? `<p style="margin:10px 0;color:#374151">We're confirming the return process with our supplier — please hold on to the item for now. We'll email you separately once we know whether you need to send it back, and where, or if your refund can go ahead without a return.</p>`
+        : `<p style="margin:10px 0;color:#374151">Please send the item back using a tracked service. A refund will be processed once the item is received and inspected.</p>`)
     : `<p style="margin:10px 0;color:#374151">Unfortunately your return request was not approved.</p>${reason ? `<p style="margin:6px 0;color:#6b7280;font-size:13px">Reason: ${reason}</p>` : ''}`;
 
   return sendMail({

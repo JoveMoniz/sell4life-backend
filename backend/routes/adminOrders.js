@@ -1860,7 +1860,7 @@ router.patch('/:id/items/:itemId/approve-return', authMiddleware, adminMiddlewar
     // Email buyer
     const buyerEmail = order.email || (await order.populate('user', 'email').then(o => o.user?.email).catch(() => null));
     if (buyerEmail) {
-      mailReturnStatusChange({ to: buyerEmail, orderRef: order.shortId || order._id, itemName: item.name, approved: true }).catch(() => {});
+      mailReturnStatusChange({ to: buyerEmail, orderRef: order.shortId || order._id, itemName: item.name, approved: true, isCjFulfilled: !!item.cjOrderId }).catch(() => {});
     }
 
     // Fire-and-forget — never blocks this response, see returnLogic.js.
