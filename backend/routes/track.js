@@ -110,4 +110,37 @@ router.post('/event', async (req, res) => {
   }
 });
 
+/* ======================================================
+   POST /api/interactions/ping
+   "Still here" heartbeat from an open, recently-used tab. Only
+   refreshes the session's lastSeenAt/current page so the admin
+   live-visitors view doesn't drop someone who is reading one page
+   for a while. Deliberately writes no AnalyticsEvent row — a ping
+   every 30s per open tab would bloat the events collection and
+   skew page-view/event counts.
+====================================================== */
+router.post('/ping', async (req, res) => {
+  res.status(200).json({ ok: true });
+
+  try {
+    const body = req.body || {};
+    const sessionId = typeof body.sessionId === 'string' ? body.sessionId : '';
+    if (!sessionId) return;
+
+    const session = await AnalyticsSession.findOne({ sessionId }).select('startedAt').lean();
+    // Never create a session from a ping — the pageview owns session
+    // creation (geo, UA, referrer, attribution).
+    if (!session) return;
+
+    const now = new Date();
+    const path = String(body.path || '').slice(0, 500);
+    const $set = { lastSeenAt: now, durationSec: Math.max(0, Math.round((now - session.startedAt) / 1000)) };
+    if (path) $set.exitPage = path;
+
+    await AnalyticsSession.updateOne({ sessionId }, { $set });
+  } catch (err) {
+    console.warn('[track] ping error:', err.message);
+  }
+});
+
 export default router;
