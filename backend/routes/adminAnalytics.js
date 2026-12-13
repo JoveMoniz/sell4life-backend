@@ -233,7 +233,9 @@ router.get('/timeseries', async (req, res) => {
 ====================================================== */
 const ACTIVE_WINDOW_MS = 3 * 60 * 1000;
 const LIVE_LIST_LIMIT = 100;
-const LIVE_TRAIL_LENGTH = 8;
+// Whole visit, not just the tail — the admin view collapses long journeys
+// itself. Capped only as a guard against a runaway/scripted session.
+const LIVE_TRAIL_LENGTH = 200;
 
 router.get('/realtime', async (req, res) => {
   try {
