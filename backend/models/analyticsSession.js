@@ -5,6 +5,12 @@ const analyticsSessionSchema = new mongoose.Schema(
     sessionId: { type: String, required: true, unique: true, index: true },
     visitorId: { type: String, required: true, index: true },
     userId:    { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null, index: true },
+    // userId above is who was signed in when the session STARTED (used for
+    // attribution/purchase matching and never changed). currentUserId is
+    // who is signed in right now — refreshed on every event and ping, null
+    // once they sign out. Absent (no default) on sessions from before this
+    // existed, so the live view can tell "unknown" from "signed out".
+    currentUserId: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
 
     startedAt:   { type: Date, required: true, default: Date.now },
     lastSeenAt:  { type: Date, required: true, default: Date.now },
