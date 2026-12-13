@@ -222,16 +222,95 @@ router.get('/timeseries', async (req, res) => {
 });
 
 /* ======================================================
-   GET /realtime — visitors active in the last 5 minutes
+   GET /realtime — visitors active right now, with where each one
+   currently is and the pages they've moved through this session.
+
+   "Active" = any tracked activity (pageview, event, or the client's
+   30s "still here" ping) within ACTIVE_WINDOW_MS. The ping keeps
+   someone reading a single page for minutes from dropping off; the
+   window leaves room for a couple of missed pings (throttled
+   background timers, flaky mobile networks).
 ====================================================== */
+const ACTIVE_WINDOW_MS = 3 * 60 * 1000;
+const LIVE_LIST_LIMIT = 100;
+const LIVE_TRAIL_LENGTH = 8;
+
 router.get('/realtime', async (req, res) => {
   try {
-    const fiveMinAgo = new Date(Date.now() - 5 * 60 * 1000);
-    const activeVisitors = await AnalyticsSession.countDocuments({
-      isBot: false, isInternal: false,
-      lastSeenAt: { $gte: fiveMinAgo },
+    const since = new Date(Date.now() - ACTIVE_WINDOW_MS);
+    const match = { isBot: false, isInternal: false, lastSeenAt: { $gte: since } };
+
+    const [activeVisitors, sessions] = await Promise.all([
+      AnalyticsSession.countDocuments(match),
+      AnalyticsSession.find(match)
+        .sort({ lastSeenAt: -1 })
+        .limit(LIVE_LIST_LIMIT)
+        .select('sessionId userId startedAt lastSeenAt durationSec entryPage exitPage trafficSource referrerDomain utmSource utmCampaign device browser os country region city isNewVisitor pageViewCount')
+        .lean(),
+    ]);
+
+    if (!sessions.length) return res.json({ activeVisitors, visitors: [] });
+
+    const sessionIds = sessions.map((s) => s.sessionId);
+    const userIds = [...new Set(sessions.filter((s) => s.userId).map((s) => String(s.userId)))];
+
+    const [events, users] = await Promise.all([
+      // The journey: navigation + shopping steps only. 'custom' is the
+      // time-on-page exit beacon, which would just duplicate each page.
+      AnalyticsEvent.find({ sessionId: { $in: sessionIds }, type: { $ne: 'custom' } })
+        .sort({ timestamp: 1 })
+        .select('sessionId type path title metadata timestamp')
+        .lean(),
+      userIds.length
+        ? User.find({ _id: { $in: userIds } }).select('name email').lean()
+        : [],
+    ]);
+
+    const trailBySession = {};
+    events.forEach((e) => {
+      (trailBySession[e.sessionId] = trailBySession[e.sessionId] || []).push(e);
     });
-    res.json({ activeVisitors });
+    const userById = Object.fromEntries(users.map((u) => [String(u._id), u]));
+
+    const visitors = sessions.map((s) => {
+      const trail = trailBySession[s.sessionId] || [];
+      const lastPage = [...trail].reverse().find((e) => e.type === 'pageview' && e.path === s.exitPage)
+        || [...trail].reverse().find((e) => e.type === 'pageview');
+      const user = s.userId ? userById[String(s.userId)] : null;
+
+      return {
+        sessionId: s.sessionId,
+        user: user ? { name: user.name || '', email: user.email || '' } : null,
+        isNewVisitor: s.isNewVisitor,
+        startedAt: s.startedAt,
+        lastSeenAt: s.lastSeenAt,
+        durationSec: s.durationSec,
+        currentPath: s.exitPage,
+        currentTitle: lastPage?.title || '',
+        entryPage: s.entryPage,
+        pageViewCount: s.pageViewCount,
+        trafficSource: s.trafficSource,
+        referrerDomain: s.referrerDomain,
+        utmSource: s.utmSource,
+        utmCampaign: s.utmCampaign,
+        device: s.device,
+        browser: s.browser,
+        os: s.os,
+        country: s.country,
+        region: s.region,
+        city: s.city,
+        totalSteps: trail.length,
+        trail: trail.slice(-LIVE_TRAIL_LENGTH).map((e) => ({
+          type: e.type,
+          path: e.path,
+          title: e.title,
+          metadata: e.metadata,
+          timestamp: e.timestamp,
+        })),
+      };
+    });
+
+    res.json({ activeVisitors, visitors });
   } catch (err) {
     console.error('[admin-analytics] realtime error:', err);
     res.status(500).json({ error: 'Server error' });
