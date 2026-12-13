@@ -245,42 +245,86 @@ router.get('/realtime', async (req, res) => {
       AnalyticsSession.find(match)
         .sort({ lastSeenAt: -1 })
         .limit(LIVE_LIST_LIMIT)
-        .select('sessionId userId startedAt lastSeenAt durationSec entryPage exitPage trafficSource referrerDomain utmSource utmCampaign device browser os country region city isNewVisitor pageViewCount')
+        .select('sessionId userId currentUserId startedAt lastSeenAt durationSec entryPage exitPage trafficSource referrerDomain utmSource utmCampaign device browser os country region city isNewVisitor pageViewCount')
         .lean(),
     ]);
 
     if (!sessions.length) return res.json({ activeVisitors, visitors: [] });
 
     const sessionIds = sessions.map((s) => s.sessionId);
-    const userIds = [...new Set(sessions.filter((s) => s.userId).map((s) => String(s.userId)))];
 
-    const [events, users] = await Promise.all([
+    const [events, orders] = await Promise.all([
       // The journey: navigation + shopping steps only. 'custom' is the
       // time-on-page exit beacon, which would just duplicate each page.
       AnalyticsEvent.find({ sessionId: { $in: sessionIds }, type: { $ne: 'custom' } })
         .sort({ timestamp: 1 })
         .select('sessionId type path title metadata timestamp')
         .lean(),
-      userIds.length
-        ? User.find({ _id: { $in: userIds } }).select('name email').lean()
-        : [],
+      // Orders created during these visits (checkout links each order to
+      // the browser's analytics session). This is how a guest who isn't
+      // signed in — e.g. their email belongs to an existing account, so
+      // guest checkout places the order without logging them in — still
+      // shows up with the email they checked out with.
+      Order.find({ analyticsSessionId: { $in: sessionIds } })
+        .sort({ createdAt: 1 })
+        .select('analyticsSessionId user paymentStatus total createdAt')
+        .lean(),
     ]);
+
+    const userIds = new Set();
+    sessions.forEach((s) => {
+      if (s.userId) userIds.add(String(s.userId));
+      if (s.currentUserId) userIds.add(String(s.currentUserId));
+    });
+    orders.forEach((o) => { if (o.user) userIds.add(String(o.user)); });
+
+    const users = userIds.size
+      ? await User.find({ _id: { $in: [...userIds] } }).select('name email passwordSet').lean()
+      : [];
+    const userById = Object.fromEntries(users.map((u) => [String(u._id), u]));
+    const userView = (id) => {
+      const u = id ? userById[String(id)] : null;
+      // passwordSet:false = account auto-created by guest checkout, never claimed.
+      return u ? { name: u.name || '', email: u.email || '', guestAccount: u.passwordSet === false } : null;
+    };
 
     const trailBySession = {};
     events.forEach((e) => {
       (trailBySession[e.sessionId] = trailBySession[e.sessionId] || []).push(e);
     });
-    const userById = Object.fromEntries(users.map((u) => [String(u._id), u]));
+    const ordersBySession = {};
+    orders.forEach((o) => {
+      (ordersBySession[o.analyticsSessionId] = ordersBySession[o.analyticsSessionId] || []).push(o);
+    });
 
     const visitors = sessions.map((s) => {
       const trail = trailBySession[s.sessionId] || [];
       const lastPage = [...trail].reverse().find((e) => e.type === 'pageview' && e.path === s.exitPage)
         || [...trail].reverse().find((e) => e.type === 'pageview');
-      const user = s.userId ? userById[String(s.userId)] : null;
+
+      // Who is signed in NOW. Sessions from before currentUserId existed
+      // (field absent) fall back to who was signed in at the start.
+      const currentId = s.currentUserId !== undefined ? s.currentUserId : s.userId;
+      const user = userView(currentId);
+      // Signed in earlier this visit but not any more.
+      const signedOutFrom = !currentId && s.userId ? userView(s.userId) : null;
+
+      const sessionOrders = ordersBySession[s.sessionId] || [];
+      const paidOrder = [...sessionOrders].reverse().find((o) => PAID.includes(o.paymentStatus));
+      const latestOrder = paidOrder || sessionOrders[sessionOrders.length - 1];
+      const order = latestOrder
+        ? {
+          status: paidOrder ? 'paid' : 'pending',
+          total: latestOrder.total,
+          email: userView(latestOrder.user)?.email || '',
+        }
+        : null;
 
       return {
         sessionId: s.sessionId,
-        user: user ? { name: user.name || '', email: user.email || '' } : null,
+        user,
+        signedOutFrom,
+        order,
         isNewVisitor: s.isNewVisitor,
         startedAt: s.startedAt,
         lastSeenAt: s.lastSeenAt,

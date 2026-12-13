@@ -54,6 +54,7 @@ router.post('/event', async (req, res) => {
         sessionId,
         visitorId,
         userId,
+        currentUserId: userId,
         startedAt: now,
         lastSeenAt: now,
         entryPage: path,
@@ -85,7 +86,7 @@ router.post('/event', async (req, res) => {
       await AnalyticsSession.updateOne(
         { sessionId },
         {
-          $set: { lastSeenAt: now, exitPage: path, durationSec },
+          $set: { lastSeenAt: now, exitPage: path, durationSec, currentUserId: userId },
           $inc: { pageViewCount: type === 'pageview' ? 1 : 0, eventCount: 1 },
         }
       );
@@ -136,6 +137,11 @@ router.post('/ping', async (req, res) => {
     const path = String(body.path || '').slice(0, 500);
     const $set = { lastSeenAt: now, durationSec: Math.max(0, Math.round((now - session.startedAt) / 1000)) };
     if (path) $set.exitPage = path;
+    // Only clients that send the field report sign-in state — an older
+    // cached client-info.js without it must not wipe currentUserId.
+    if ('userId' in body) {
+      $set.currentUserId = mongoose.Types.ObjectId.isValid(body.userId) ? body.userId : null;
+    }
 
     await AnalyticsSession.updateOne({ sessionId }, { $set });
   } catch (err) {
