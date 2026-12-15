@@ -240,18 +240,26 @@ const LIVE_TRAIL_LENGTH = 200;
 router.get('/realtime', async (req, res) => {
   try {
     const since = new Date(Date.now() - ACTIVE_WINDOW_MS);
-    const match = { isBot: false, isInternal: false, lastSeenAt: { $gte: since } };
+    const includeStaff = req.query.includeStaff === '1';
+    const base = { isBot: false, lastSeenAt: { $gte: since } };
+    // Staff = admin/vendor activity, judged by the visit's CURRENT state
+    // (currentIsInternal); sessions from before that field existed fall
+    // back to isInternal.
+    const staffCond = { $or: [{ currentIsInternal: true }, { currentIsInternal: { $exists: false }, isInternal: true }] };
+    const customerCond = { $or: [{ currentIsInternal: false }, { currentIsInternal: { $exists: false }, isInternal: false }] };
+    const match = includeStaff ? base : { ...base, ...customerCond };
 
-    const [activeVisitors, sessions] = await Promise.all([
-      AnalyticsSession.countDocuments(match),
+    const [activeVisitors, activeStaff, sessions] = await Promise.all([
+      AnalyticsSession.countDocuments({ ...base, ...customerCond }),
+      AnalyticsSession.countDocuments({ ...base, ...staffCond }),
       AnalyticsSession.find(match)
         .sort({ lastSeenAt: -1 })
         .limit(LIVE_LIST_LIMIT)
-        .select('sessionId userId currentUserId startedAt lastSeenAt durationSec entryPage exitPage trafficSource referrerDomain utmSource utmCampaign device browser os country region city isNewVisitor pageViewCount')
+        .select('sessionId userId currentUserId isInternal currentIsInternal staffUserId startedAt lastSeenAt durationSec entryPage exitPage trafficSource referrerDomain utmSource utmCampaign device browser os country region city isNewVisitor pageViewCount')
         .lean(),
     ]);
 
-    if (!sessions.length) return res.json({ activeVisitors, visitors: [] });
+    if (!sessions.length) return res.json({ activeVisitors, activeStaff, visitors: [] });
 
     const sessionIds = sessions.map((s) => s.sessionId);
 
@@ -277,11 +285,12 @@ router.get('/realtime', async (req, res) => {
     sessions.forEach((s) => {
       if (s.userId) userIds.add(String(s.userId));
       if (s.currentUserId) userIds.add(String(s.currentUserId));
+      if (s.staffUserId) userIds.add(String(s.staffUserId));
     });
     orders.forEach((o) => { if (o.user) userIds.add(String(o.user)); });
 
     const users = userIds.size
-      ? await User.find({ _id: { $in: [...userIds] } }).select('name email passwordSet').lean()
+      ? await User.find({ _id: { $in: [...userIds] } }).select('name email passwordSet role').lean()
       : [];
     const userById = Object.fromEntries(users.map((u) => [String(u._id), u]));
     const userView = (id) => {
@@ -298,6 +307,25 @@ router.get('/realtime', async (req, res) => {
     orders.forEach((o) => {
       (ordersBySession[o.analyticsSessionId] = ordersBySession[o.analyticsSessionId] || []).push(o);
     });
+
+    const isStaffSession = (s) => (s.currentIsInternal !== undefined ? s.currentIsInternal : s.isInternal);
+    const staffIdOf = (s) => s.staffUserId || (s.currentUserId !== undefined ? s.currentUserId : s.userId);
+    const vendorStaffIds = sessions.filter(isStaffSession).map(staffIdOf).filter((id) => id && userById[String(id)]?.role === 'vendor');
+    const vendors = vendorStaffIds.length
+      ? await Vendor.find({ userId: { $in: vendorStaffIds } }).select('userId storeName').lean()
+      : [];
+    const storeByUser = Object.fromEntries(vendors.map((v) => [String(v.userId), v.storeName || '']));
+    const OWNER_ID = process.env.OWNER_USER_ID ? String(process.env.OWNER_USER_ID) : '';
+    // Owner / Admin / Vendor label for a staff visit.
+    const staffView = (s) => {
+      if (!isStaffSession(s)) return null;
+      const id = staffIdOf(s);
+      const u = id ? userById[String(id)] : null;
+      const kind = id && OWNER_ID && String(id) === OWNER_ID ? 'owner'
+        : u?.role === 'admin' ? 'admin'
+          : u?.role === 'vendor' ? 'vendor' : 'staff';
+      return { kind, name: u?.name || '', email: u?.email || '', storeName: storeByUser[String(id)] || '' };
+    };
 
     const visitors = sessions.map((s) => {
       const trail = trailBySession[s.sessionId] || [];
@@ -324,6 +352,7 @@ router.get('/realtime', async (req, res) => {
 
       return {
         sessionId: s.sessionId,
+        staff: staffView(s),
         user,
         signedOutFrom,
         order,
@@ -356,7 +385,7 @@ router.get('/realtime', async (req, res) => {
       };
     });
 
-    res.json({ activeVisitors, visitors });
+    res.json({ activeVisitors, activeStaff, visitors });
   } catch (err) {
     console.error('[admin-analytics] realtime error:', err);
     res.status(500).json({ error: 'Server error' });
