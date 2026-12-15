@@ -37,6 +37,7 @@ router.post('/event', async (req, res) => {
     const isBot = isBotUserAgent(ua);
     const isInternal = !!body.isInternal;
     const userId = mongoose.Types.ObjectId.isValid(body.userId) ? body.userId : null;
+    const staffUserId = mongoose.Types.ObjectId.isValid(body.staffUserId) ? body.staffUserId : null;
     const now = new Date();
     const path = String(body.path || '').slice(0, 500);
 
@@ -78,6 +79,8 @@ router.post('/event', async (req, res) => {
         isNewVisitor,
         isBot,
         isInternal,
+        currentIsInternal: isInternal,
+        staffUserId,
         pageViewCount: type === 'pageview' ? 1 : 0,
         eventCount: 1,
       });
@@ -86,7 +89,13 @@ router.post('/event', async (req, res) => {
       await AnalyticsSession.updateOne(
         { sessionId },
         {
-          $set: { lastSeenAt: now, exitPage: path, durationSec, currentUserId: userId },
+          $set: {
+            lastSeenAt: now, exitPage: path, durationSec, currentUserId: userId,
+            currentIsInternal: isInternal, staffUserId,
+            // Only ever switches on: a visit that became staff mid-way
+            // (e.g. an admin logged in) is staff traffic as a whole.
+            ...(isInternal ? { isInternal: true } : {}),
+          },
           $inc: { pageViewCount: type === 'pageview' ? 1 : 0, eventCount: 1 },
         }
       );
@@ -141,6 +150,11 @@ router.post('/ping', async (req, res) => {
     // cached client-info.js without it must not wipe currentUserId.
     if ('userId' in body) {
       $set.currentUserId = mongoose.Types.ObjectId.isValid(body.userId) ? body.userId : null;
+    }
+    if ('isInternal' in body) {
+      $set.currentIsInternal = !!body.isInternal;
+      if (body.isInternal) $set.isInternal = true;
+      $set.staffUserId = mongoose.Types.ObjectId.isValid(body.staffUserId) ? body.staffUserId : null;
     }
 
     await AnalyticsSession.updateOne({ sessionId }, { $set });

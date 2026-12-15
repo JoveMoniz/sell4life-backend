@@ -52,6 +52,13 @@ const analyticsSessionSchema = new mongoose.Schema(
     // Advisory-only tag (client-reported, not server-verified) so internal
     // traffic can be filtered later without needing to re-instrument.
     isInternal:   { type: Boolean, default: false },
+    // Staff-ness RIGHT NOW (refreshed on every event/ping), used by the live
+    // view — isInternal above only ever turns on (so a visit that was staff
+    // at any point stays out of the aggregates). Absent on older sessions.
+    currentIsInternal: { type: Boolean },
+    // The admin/vendor account behind a staff visit — the logged-in one, or
+    // for an admin's marked device, that admin even while logged out.
+    staffUserId: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
 
     pageViewCount: { type: Number, default: 0 },
     eventCount:    { type: Number, default: 0 },
