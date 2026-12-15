@@ -249,9 +249,11 @@ router.get('/realtime', async (req, res) => {
     const customerCond = { $or: [{ currentIsInternal: false }, { currentIsInternal: { $exists: false }, isInternal: false }] };
     const match = includeStaff ? base : { ...base, ...customerCond };
 
-    const [activeVisitors, activeStaff, sessions] = await Promise.all([
+    const [activeVisitors, activeStaff, staffIds, sessions] = await Promise.all([
       AnalyticsSession.countDocuments({ ...base, ...customerCond }),
       AnalyticsSession.countDocuments({ ...base, ...staffCond }),
+      // Staff counted as people, not devices: one admin on 3 devices = 1.
+      AnalyticsSession.distinct('staffUserId', { ...base, ...staffCond }),
       AnalyticsSession.find(match)
         .sort({ lastSeenAt: -1 })
         .limit(LIVE_LIST_LIMIT)
@@ -259,7 +261,15 @@ router.get('/realtime', async (req, res) => {
         .lean(),
     ]);
 
-    if (!sessions.length) return res.json({ activeVisitors, activeStaff, visitors: [] });
+    // Staff visits from before staffUserId existed can't be matched to a
+    // person, so each counts as one.
+    // (staffUserId: null matches both null and a missing field.)
+    const unattributedStaff = activeStaff
+      ? await AnalyticsSession.countDocuments({ ...base, ...staffCond, staffUserId: null })
+      : 0;
+    const activeStaffPeople = staffIds.filter(Boolean).length + unattributedStaff;
+
+    if (!sessions.length) return res.json({ activeVisitors, activeStaff, activeStaffPeople, visitors: [] });
 
     const sessionIds = sessions.map((s) => s.sessionId);
 
@@ -324,7 +334,7 @@ router.get('/realtime', async (req, res) => {
       const kind = id && OWNER_ID && String(id) === OWNER_ID ? 'owner'
         : u?.role === 'admin' ? 'admin'
           : u?.role === 'vendor' ? 'vendor' : 'staff';
-      return { kind, name: u?.name || '', email: u?.email || '', storeName: storeByUser[String(id)] || '' };
+      return { id: id ? String(id) : '', kind, name: u?.name || '', email: u?.email || '', storeName: storeByUser[String(id)] || '' };
     };
 
     const visitors = sessions.map((s) => {
@@ -385,7 +395,7 @@ router.get('/realtime', async (req, res) => {
       };
     });
 
-    res.json({ activeVisitors, activeStaff, visitors });
+    res.json({ activeVisitors, activeStaff, activeStaffPeople, visitors });
   } catch (err) {
     console.error('[admin-analytics] realtime error:', err);
     res.status(500).json({ error: 'Server error' });
