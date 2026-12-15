@@ -1526,7 +1526,7 @@ router.post('/products/check-cj-shipping', authMiddleware, requireApprovedVendor
    CSV PRODUCT IMPORT
 ====================================================== */
 
-router.post('/products/import', authMiddleware, requireApprovedVendor, requireTier('professional'), express.text({ type: 'text/csv', limit: '2mb' }), async (req, res) => {
+router.post('/products/import', authMiddleware, requireApprovedVendor, requireTier('refurbished'), express.text({ type: 'text/csv', limit: '2mb' }), async (req, res) => {
   try {
     const vendor = req.vendor;
     const raw = req.body;
@@ -1536,6 +1536,14 @@ router.post('/products/import', authMiddleware, requireApprovedVendor, requireTi
     // CSV just to pick up real warehouse data without resetting any price
     // a vendor may have manually adjusted since the original import.
     const originOnly = req.query.originOnly === '1';
+
+    // Refurbished sellers can import their own spreadsheets, but CJ
+    // Dropshipping stays Professional+ by design: no CJ export format, no
+    // supplier links, no warehouse backfill for them.
+    const cjAllowed = ['professional', 'enterprise'].includes(vendor.type);
+    if (originOnly && !cjAllowed) {
+      return res.status(403).json({ error: 'This feature requires a professional vendor account or higher.' });
+    }
 
     if (!raw || typeof raw !== 'string') {
       return res.status(400).json({ error: 'No CSV data received' });
@@ -1557,8 +1565,20 @@ router.post('/products/import', authMiddleware, requireApprovedVendor, requireTi
       'specification':       'description',
       'shippingfrom':        'shippingorigincountry',
     };
-    for (let i = 0; i < headers.length; i++) {
-      if (CJ_ALIASES[headers[i]]) headers[i] = CJ_ALIASES[headers[i]];
+    if (!cjAllowed) {
+      if (headers.some(h => CJ_ALIASES[h])) {
+        return res.status(403).json({ error: 'CJ Dropshipping exports need a Professional seller account. Use your own CSV with columns like name, price, stock.' });
+      }
+      for (let i = 0; i < headers.length; i++) {
+        if (['suppliervariantref', 'supplierurl', 'suppliername'].includes(headers[i])) headers[i] = '';
+      }
+      if (!headers.includes('price')) {
+        return res.status(400).json({ error: 'Missing required column: price' });
+      }
+    } else {
+      for (let i = 0; i < headers.length; i++) {
+        if (CJ_ALIASES[headers[i]]) headers[i] = CJ_ALIASES[headers[i]];
+      }
     }
 
     if (!headers.includes('name')) {

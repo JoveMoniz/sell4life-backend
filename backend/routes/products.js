@@ -462,7 +462,7 @@ router.get('/:id', async (req, res) => {
    BULK EDIT (Professional+)
    PATCH /products/bulk { ids: [...], price?, stock?, active? }
 ====================================================== */
-router.patch('/bulk', authMiddleware, requireApprovedVendor, requireTier('professional'), async (req, res) => {
+router.patch('/bulk', authMiddleware, requireApprovedVendor, requireTier('refurbished'), async (req, res) => {
   try {
     const { ids, price, stock, active, shippingCost, shipIncluded, markupPct, estDeliveryMinDays, estDeliveryMaxDays, shippingScope, shippingCountries } = req.body;
 
@@ -767,7 +767,7 @@ router.patch('/:id', authMiddleware, requireApprovedVendor, tierFieldGuard, asyn
    DUPLICATE PRODUCT (Professional+)
 ====================================================== */
 
-router.post('/:id/duplicate', authMiddleware, requireApprovedVendor, requireTier('professional'), async (req, res) => {
+router.post('/:id/duplicate', authMiddleware, requireApprovedVendor, requireTier('refurbished'), async (req, res) => {
   if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
     return res.status(400).json({ error: 'Invalid product ID' });
   }
