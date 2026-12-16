@@ -180,6 +180,11 @@ const orderItemSchema = new mongoose.Schema({
   goodwillRefundAmount: { type: Number, default: 0, min: 0 },
   goodwillPaidBy: { type: String, enum: ['vendor', 'platform'], default: 'vendor' },
 
+  // Refund for a returned item, held 24h after the admin marks it returned
+  // so a mistaken click can be cancelled (refundWorker executes it).
+  returnRefundScheduled: { type: Boolean, default: false },
+  returnRefundQty: { type: Number, default: 0, min: 0 },
+
   refundRequestedAt: Date,
   refundScheduledAt: Date,
   refundedAt: Date,

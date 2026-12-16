@@ -352,6 +352,11 @@ export function validateMarkItemReturned(order, item, quantity) {
     return { ok: false, error: 'Return must be approved first' };
   }
 
+  // The buyer refund waits for CJ's decision on the vendor's dispute.
+  if (item.cjDisputeStatus === 'opened') {
+    return { ok: false, error: "Waiting for CJ's dispute decision on this return — it can be marked returned once CJ has decided." };
+  }
+
   const returnedQty = Number(quantity || item.returnApprovedQuantity || 0);
 
   if (!Number.isInteger(returnedQty) || returnedQty <= 0) {
@@ -474,6 +479,10 @@ export function validateItemRefund(order, item, quantity) {
 
   if (['processing', 'processed'].includes(item.refundStatus)) {
     return { ok: false, error: 'Refund already processing or processed' };
+  }
+
+  if (item.refundStatus === 'scheduled') {
+    return { ok: false, error: 'A refund is already scheduled for this item — cancel it first' };
   }
 
   const refundQty = Number(quantity || 0);

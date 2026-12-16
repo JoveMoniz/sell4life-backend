@@ -1787,6 +1787,34 @@ router.post('/:id/items/:itemId/goodwill-refund', authMiddleware, adminMiddlewar
   }
 });
 
+router.patch('/:id/items/:itemId/return-refund/cancel', authMiddleware, adminMiddleware, async (req, res) => {
+  const { id, itemId } = req.params;
+  if (!mongoose.Types.ObjectId.isValid(id)) return res.status(400).json({ error: 'Invalid order id' });
+  if (!mongoose.Types.ObjectId.isValid(itemId)) return res.status(400).json({ error: 'Invalid item id' });
+  try {
+    const order = await Order.findById(id);
+    if (!order) return res.status(404).json({ error: 'Order not found' });
+    const item = findOrderItem(order, itemId);
+    if (!item) return res.status(404).json({ error: 'Item not found' });
+    if (!item.returnRefundScheduled || item.refundStatus !== 'scheduled') {
+      return res.status(400).json({ error: 'No scheduled refund to cancel' });
+    }
+    item.returnRefundScheduled = false;
+    item.returnRefundQty = 0;
+    item.refundStatus = 'none';
+    item.refundScheduledAt = null;
+    pushItemHistory(item, { type: 'return_refund_cancelled', status: 'none', amount: 0, note: 'Scheduled refund cancelled by admin before it was processed', by: req.user._id });
+    pushUniqueHistory(order, 'Refund Cancelled', `Scheduled refund cancelled for ${item.name}`);
+    order.status = getDerivedOrderStatus(order);
+    order.markModified('items');
+    await order.save();
+    res.json({ success: true });
+  } catch (err) {
+    console.error('Cancel scheduled return refund error:', err);
+    res.status(500).json({ error: 'Failed to cancel scheduled refund' });
+  }
+});
+
 router.patch('/:id/items/:itemId/goodwill-refund/cancel', authMiddleware, adminMiddleware, async (req, res) => {
   const { id, itemId } = req.params;
 
@@ -1916,6 +1944,8 @@ router.patch('/:id/items/:itemId/mark-returned', authMiddleware, adminMiddleware
   try {
     const { id, itemId } = req.params;
     const { quantity, condition } = req.body;
+    const reason = String(req.body.reason || '').trim().slice(0, 500);
+    if (!reason) return res.status(400).json({ error: 'Please give a reason for marking this item returned' });
 
     if (!mongoose.Types.ObjectId.isValid(id)) return res.status(400).json({ error: 'Invalid order id' });
     if (!mongoose.Types.ObjectId.isValid(itemId)) return res.status(400).json({ error: 'Invalid item id' });
@@ -1929,15 +1959,38 @@ router.patch('/:id/items/:itemId/mark-returned', authMiddleware, adminMiddleware
     const check = validateMarkItemReturned(order, item, quantity);
     if (!check.ok) return res.status(400).json({ error: check.error });
 
+    if (['scheduled', 'processing'].includes(item.refundStatus)) {
+      return res.status(400).json({ error: 'A refund is already scheduled or processing for this item' });
+    }
+
     const returnedQty = Number(quantity || item.returnApprovedQuantity || 0);
     applyMarkItemReturned(order, item, quantity, condition, req.user._id);
 
-    await triggerItemRefund(order, item, returnedQty, req.user._id);
+    // Refund is held 24h (refundWorker executes it) so a mistaken click
+    // can still be cancelled — it used to go to Stripe immediately.
+    const amount = calculateItemRefundAmount(item, returnedQty).total;
+    const scheduledAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    item.returnRefundScheduled = true;
+    item.returnRefundQty = returnedQty;
+    item.refundStatus = 'scheduled';
+    item.refundScheduledAt = scheduledAt;
+    item.refundReason = reason;
+
+    pushItemHistory(item, {
+      type: 'return_refund_scheduled',
+      status: 'scheduled',
+      quantity: returnedQty,
+      amount,
+      note: `Refund scheduled (executes in 24h unless cancelled). Reason: ${reason}`,
+      by: req.user._id,
+    });
+    pushUniqueHistory(order, 'Refund Scheduled', `Refund of £${amount.toFixed(2)} for ${item.name} x${returnedQty} scheduled — executes in 24h unless cancelled`);
+    order.status = getDerivedOrderStatus(order);
 
     order.markModified('items');
     await order.save();
 
-    res.json({ success: true, returnStatus: item.returnStatus, refundStatus: item.refundStatus });
+    res.json({ success: true, returnStatus: item.returnStatus, refundStatus: item.refundStatus, scheduledAt, amount });
   } catch (err) {
     console.error('Admin mark returned error:', err);
     res.status(500).json({ error: 'Failed to mark item returned' });
