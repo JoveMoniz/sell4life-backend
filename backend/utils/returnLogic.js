@@ -352,11 +352,6 @@ export function validateMarkItemReturned(order, item, quantity) {
     return { ok: false, error: 'Return must be approved first' };
   }
 
-  // The buyer refund waits for CJ's decision on the vendor's dispute.
-  if (item.cjDisputeStatus === 'opened') {
-    return { ok: false, error: "Waiting for CJ's dispute decision on this return — it can be marked returned once CJ has decided." };
-  }
-
   const returnedQty = Number(quantity || item.returnApprovedQuantity || 0);
 
   if (!Number.isInteger(returnedQty) || returnedQty <= 0) {
