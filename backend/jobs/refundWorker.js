@@ -4,7 +4,7 @@
 import { pushUniqueHistory, pushItemHistory } from '../utils/historyLogic.js';
 import { getDerivedOrderStatus } from '../utils/orderLogic.js';
 import { calculateItemRefundAmount } from '../utils/returnLogic.js';
-import { finalizeCjCancelHold, CJ_CANCEL_RETRY_INTERVAL_HOURS, CJ_CANCEL_MAX_RETRY_HOURS } from '../utils/refundLogic.js';
+import { finalizeCjCancelHold, CJ_CANCEL_RETRY_INTERVAL_HOURS, CJ_CANCEL_MAX_RETRY_HOURS, triggerItemRefund } from '../utils/refundLogic.js';
 import { convertRefundToChargeCurrency, convertChargeToGbp } from '../utils/chargeCurrency.js';
 import { attemptCjOrderCancel } from '../utils/cjProductSync.js';
 import { mailOrderCancelled } from '../utils/email.js';
@@ -130,6 +130,41 @@ async function processCjCancelHoldRetries(now) {
 
       order.status = getDerivedOrderStatus(order);
 
+      order.markModified('items');
+      await order.save();
+    }
+  }
+}
+
+// ======================================================
+// RETURN REFUNDS — admin marked an item returned; refund held 24h so a
+// mistaken click can be cancelled, then executed here.
+// ======================================================
+async function processReturnRefunds(now) {
+  const orders = await Order.find({
+    'items.returnRefundScheduled': true,
+    'items.refundStatus': 'scheduled',
+    'items.refundScheduledAt': { $lte: now },
+  });
+
+  for (const order of orders) {
+    let changed = false;
+    for (const item of order.items) {
+      if (!item.returnRefundScheduled || item.refundStatus !== 'scheduled') continue;
+      if (!item.refundScheduledAt || item.refundScheduledAt > now) continue;
+      changed = true;
+      const qty = Number(item.returnRefundQty || 0);
+      item.returnRefundScheduled = false;
+      item.returnRefundQty = 0;
+      item.refundScheduledAt = null;
+      item.refundStatus = 'none';
+      if (qty > 0) {
+        console.log('↩️ Processing scheduled return refund:', item._id, qty);
+        await triggerItemRefund(order, item, qty, null);
+      }
+    }
+    if (changed) {
+      order.status = getDerivedOrderStatus(order);
       order.markModified('items');
       await order.save();
     }
@@ -273,6 +308,7 @@ export function startRefundWorker() {
 
     try {
       await processGoodwillRefunds(now);
+      await processReturnRefunds(now);
     } catch (err) {
       console.error('💥 GOODWILL REFUND WORKER ERROR:', err.message);
     }
