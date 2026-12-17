@@ -1,14 +1,16 @@
 import stripe from '../config/stripe.js';
 import { pushUniqueHistory, pushItemHistory } from './historyLogic.js';
+import { getDerivedOrderStatus, getDerivedVendorStatus } from './orderLogic.js';
 import { calculateItemRefundAmount } from './returnLogic.js';
 import { convertRefundToChargeCurrency, convertChargeToGbp } from './chargeCurrency.js';
 import { recordStripeFeeLossOnce } from './platformExpense.js';
 
-// Default gives a real same-day safety window (long enough to catch an
-// accidental order cancel and hit "Cancel Refund") without holding a
-// genuine cancellation's refund back meaningfully — override via env var
-// if a different window is ever needed.
-const REFUND_DELAY_MS = Number(process.env.REFUND_DELAY_MS || 2 * 60 * 60 * 1000);
+// Every refund a person triggers waits 24h so a mistaken click can be
+// stopped before money moves (customers wait 5-10 days for the bank anyway).
+// REFUND_DELAY_MS can only LENGTHEN the order-level window, never shorten it.
+const SAFETY_WINDOW_MS = 24 * 60 * 60 * 1000;
+const REFUND_DELAY_MS = Math.max(SAFETY_WINDOW_MS, Number(process.env.REFUND_DELAY_MS || 0));
+export const ITEM_REFUND_DELAY_MS = SAFETY_WINDOW_MS;
 
 // When CJ refuses to cancel (item already dispatched), the refund is never
 // fired on a blind timer — it only fires once CJ actually confirms the
@@ -271,4 +273,157 @@ export async function triggerItemRefund(order, item, refundQty, actorId) {
     pushUniqueHistory(order, 'Refund Failed', `Auto-refund failed for ${item.name}: ${err.message}`);
     return { success: false, error: err.message };
   }
+}
+
+// ======================================================
+// SCHEDULED ITEM REFUNDS — every person-triggered item refund (cancel,
+// return, manual admin refund) is held ITEM_REFUND_DELAY_MS so a mistaken
+// click can be stopped. refundWorker.processScheduledItemRefunds executes
+// it with triggerItemRefund. Callers must markModified('items') and save().
+// ======================================================
+const KIND_LABEL = { cancel: 'cancellation', return: 'return', manual: 'manual refund' };
+const ROLE_LABEL = { vendor: 'seller', admin: 'admin' };
+
+export function isItemRefundScheduled(item) {
+  return !!item?.returnRefundScheduled && item.refundStatus === 'scheduled';
+}
+
+export function scheduleItemRefund(order, item, qty, { kind, reason = '', actorId = null, actorRole = 'admin' } = {}) {
+  const q = Number(qty);
+  const amount = calculateItemRefundAmount(item, q).total;
+  const scheduledAt = new Date(Date.now() + ITEM_REFUND_DELAY_MS);
+  const who = ROLE_LABEL[actorRole] || actorRole;
+
+  item.refundStatusBeforeSchedule = item.refundStatus && item.refundStatus !== 'scheduled' ? item.refundStatus : 'none';
+  item.returnRefundScheduled = true;
+  item.returnRefundQty = q;
+  item.refundStatus = 'scheduled';
+  item.refundScheduledAt = scheduledAt;
+  item.refundReason = reason;
+  item.scheduledRefundKind = kind;
+  item.scheduledRefundBy = actorRole;
+  item.scheduledRefundAmount = amount;
+
+  pushItemHistory(item, {
+    type: 'refund_scheduled',
+    status: 'scheduled',
+    quantity: q,
+    amount,
+    note: `Refund of £${amount.toFixed(2)} scheduled by ${who} (${KIND_LABEL[kind] || kind}) — executes in 24h unless stopped${reason ? `. Reason: ${reason}` : ''}`,
+    by: actorId,
+  });
+  pushUniqueHistory(
+    order,
+    'Refund Scheduled',
+    `£${amount.toFixed(2)} refund for "${item.name}" ×${q} scheduled by ${who} (${KIND_LABEL[kind] || kind}) — executes in 24h unless stopped`
+  );
+
+  return { amount, scheduledAt };
+}
+
+// Can this actor stop this item's scheduled refund? Admin: always. Seller:
+// only their own item, never an admin's manual refund, and never a
+// cancellation already confirmed with CJ (the supplier order is gone, so
+// the customer must get their money back — admin can still intervene).
+export function canStopItemRefund(item, actorRole, vendorId) {
+  if (!isItemRefundScheduled(item)) return { ok: false, error: 'No scheduled refund to stop' };
+  if (actorRole === 'admin') return { ok: true };
+  if (String(item.vendorId) !== String(vendorId)) return { ok: false, error: 'Not your item' };
+  if (item.scheduledRefundKind === 'manual') {
+    return { ok: false, error: 'This refund was scheduled by Sell4Life — contact support to change it' };
+  }
+  if (item.scheduledRefundKind === 'cancel' && item.cjOrderId) {
+    return { ok: false, error: 'The supplier (CJ) order has already been cancelled, so the customer must be refunded. Contact Sell4Life support if something is wrong.' };
+  }
+  return { ok: true };
+}
+
+// Stops the refund. A stopped CANCELLATION of a non-CJ item also undoes the
+// cancel (item goes back to its previous status) so the seller can still
+// ship it; a stopped RETURN or MANUAL refund leaves the item as it is and
+// the customer is NOT refunded unless someone refunds manually later.
+export function stopItemRefund(order, item, { reason = '', actorId = null, actorRole = 'admin' } = {}) {
+  const kind = item.scheduledRefundKind || 'return';
+  const amount = Number(item.scheduledRefundAmount || 0);
+  const who = ROLE_LABEL[actorRole] || actorRole;
+  let restored = false;
+
+  item.returnRefundScheduled = false;
+  item.returnRefundQty = 0;
+  item.refundStatus = item.refundStatusBeforeSchedule || 'none';
+  item.refundStatusBeforeSchedule = '';
+  item.refundScheduledAt = null;
+  item.scheduledRefundKind = '';
+  item.scheduledRefundBy = '';
+  item.scheduledRefundAmount = 0;
+
+  if (kind === 'cancel' && !item.cjOrderId && item.status === 'Cancelled' && item.statusBeforeCancel) {
+    item.status = item.statusBeforeCancel;
+    item.statusBeforeCancel = '';
+    item.cancelledAt = undefined;
+    restored = true;
+  }
+
+  const outcome = restored
+    ? `cancellation undone, item back to "${item.status}"`
+    : 'customer will NOT be refunded unless refunded manually';
+
+  pushItemHistory(item, {
+    type: 'refund_schedule_stopped',
+    status: 'cancelled',
+    amount: 0,
+    note: `Scheduled refund of £${amount.toFixed(2)} stopped by ${who} — ${outcome}. Reason: ${reason}`,
+    by: actorId,
+  });
+  pushUniqueHistory(order, 'Refund Stopped', `"${item.name}" — £${amount.toFixed(2)} refund stopped by ${who}: ${reason}`);
+
+  order.vendorOrders?.forEach((vo) => {
+    if (String(vo.vendorId) === String(item.vendorId)) vo.status = getDerivedVendorStatus(vo, order.items);
+  });
+  order.status = getDerivedOrderStatus(order);
+
+  return { restored };
+}
+
+// ======================================================
+// STOP AN ORDER-LEVEL REFUND SCHEDULE (whole-order cancel/return).
+// Reverses the fulfillment cancellation too, so the order isn't left
+// dead-ended at Cancelled although no money moved. Items with their own
+// item-level schedule, goodwill, a CJ hold, or an already-processed refund
+// are left untouched. Caller must save().
+// ======================================================
+export function stopOrderRefundSchedule(order, { who = 'admin', reason = '' } = {}) {
+  order.refundScheduledAt = null;
+  order.refundStatus = 'cancelled';
+  if (order.paymentStatus === 'refund_scheduled') order.paymentStatus = 'paid';
+
+  order.items.forEach((item) => {
+    if (isItemRefundScheduled(item) || item.goodwillRefund || item.cjCancelDenied) return;
+    if (['processed', 'partially_refunded'].includes(item.refundStatus)) return;
+
+    item.refundScheduledAt = null;
+    if (item.refundStatus === 'scheduled') item.refundStatus = 'none';
+
+    if (item.status === 'Cancelled' && item.statusBeforeCancel) {
+      item.status = item.statusBeforeCancel;
+      item.statusBeforeCancel = '';
+      item.cancelledAt = undefined;
+    }
+  });
+
+  if (Array.isArray(order.vendorOrders)) {
+    order.vendorOrders.forEach((vo) => {
+      vo.refundScheduledAt = null;
+      if (vo.refundStatus === 'scheduled') vo.refundStatus = 'none';
+      vo.status = getDerivedVendorStatus(vo, order.items);
+    });
+  }
+
+  const whoLabel = ROLE_LABEL[who] || who;
+  pushUniqueHistory(
+    order,
+    'Refund Schedule Cancelled',
+    `Scheduled refund stopped by ${whoLabel} — order reactivated${reason ? `. Reason: ${reason}` : ''}`
+  );
+  order.status = getDerivedOrderStatus(order);
 }

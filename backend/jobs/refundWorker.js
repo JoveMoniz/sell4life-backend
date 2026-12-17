@@ -137,8 +137,9 @@ async function processCjCancelHoldRetries(now) {
 }
 
 // ======================================================
-// RETURN REFUNDS — admin marked an item returned; refund held 24h so a
-// mistaken click can be cancelled, then executed here.
+// SCHEDULED ITEM REFUNDS — every person-triggered item refund (cancel,
+// return, manual admin refund) is held 24h so a mistaken click can be
+// stopped, then executed here.
 // ======================================================
 async function processReturnRefunds(now) {
   const orders = await Order.find({
@@ -157,9 +158,13 @@ async function processReturnRefunds(now) {
       item.returnRefundScheduled = false;
       item.returnRefundQty = 0;
       item.refundScheduledAt = null;
-      item.refundStatus = 'none';
+      item.refundStatus = item.refundStatusBeforeSchedule || 'none';
+      item.refundStatusBeforeSchedule = '';
+      item.scheduledRefundKind = '';
+      item.scheduledRefundBy = '';
+      item.scheduledRefundAmount = 0;
       if (qty > 0) {
-        console.log('↩️ Processing scheduled return refund:', item._id, qty);
+        console.log('↩️ Processing scheduled item refund:', item._id, qty);
         await triggerItemRefund(order, item, qty, null);
       }
     }

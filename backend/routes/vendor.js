@@ -30,7 +30,7 @@ import {
 } from '../utils/returnLogic.js';
 
 import { pushUniqueHistory, pushItemHistory } from '../utils/historyLogic.js';
-import { scheduleRefund, triggerItemRefund, holdItemForCjCancelDenied, finalizeCjCancelHold, abandonCjCancelHold, CJ_CANCEL_HOLD_HOURS } from '../utils/refundLogic.js';
+import { scheduleRefund, triggerItemRefund, holdItemForCjCancelDenied, finalizeCjCancelHold, abandonCjCancelHold, CJ_CANCEL_HOLD_HOURS, scheduleItemRefund, stopItemRefund, canStopItemRefund, isItemRefundScheduled, stopOrderRefundSchedule } from '../utils/refundLogic.js';
 import { computeVendorOrderMetrics, bucketKeyFor, granularityForPeriod, walkBuckets, startOfWeek } from '../utils/vendorOrderMetrics.js';
 
 import User from '../models/user.js';
@@ -2827,6 +2827,7 @@ router.patch(
         return res.json({ success: true, held: true });
       }
 
+      item.statusBeforeCancel = item.status || 'Pending';
       item.status = 'Cancelled';
       item.cancelledAt = new Date();
 
@@ -2837,16 +2838,20 @@ router.patch(
         pushItemHistory(item, {
           type: 'cj_cancel_confirmed',
           status: 'processed',
-          note: 'CJ confirmed the cancellation — nothing was dispatched, refunding immediately',
+          note: 'CJ confirmed the cancellation — nothing was dispatched, refund scheduled',
         });
       }
 
       const isPaid = ['paid', 'partially_refunded'].includes(
         (order.paymentStatus || '').toLowerCase()
       );
-      let refundResult = null;
-      if (isPaid && order.paymentIntentId) {
-        refundResult = await triggerItemRefund(order, item, item.quantity, vendor._id);
+      const outstandingQty = Math.max(0, Number(item.quantity || 0) - Number(item.refundedQuantity || 0));
+      // Refund held 24h (refundWorker executes it) so a mistaken click can be stopped.
+      let scheduled = null;
+      if (isPaid && order.paymentIntentId && outstandingQty > 0) {
+        scheduled = scheduleItemRefund(order, item, outstandingQty, {
+          kind: 'cancel', reason: 'Seller cancelled item (out of stock / issue)', actorId: vendor._id, actorRole: 'vendor',
+        });
       }
 
       pushUniqueHistory(
@@ -2863,9 +2868,9 @@ router.patch(
           to: buyer.email,
           orderRef: order.shortId || order._id,
           itemName: item.name,
-          refundAmount: refundResult?.success ? refundResult.refundedAmount : null,
-          refundImmediate: true,
-          refundPending: !!refundResult && !refundResult.success,
+          refundAmount: scheduled ? scheduled.amount : null,
+          refundImmediate: false,
+          refundPending: false,
         }).catch(() => {});
       }
 
@@ -3276,10 +3281,17 @@ router.patch(
         });
       }
 
+      if (['scheduled', 'processing'].includes(item.refundStatus)) {
+        return res.status(400).json({ error: 'A refund is already scheduled or processing for this item' });
+      }
+
       const returnedQty = Number(quantity || item.returnApprovedQuantity || 0);
       applyMarkItemReturned(order, item, quantity, condition, req.user._id);
 
-      await triggerItemRefund(order, item, returnedQty, req.user._id);
+      // Refund held 24h (refundWorker executes it) so a mistaken click can be stopped.
+      scheduleItemRefund(order, item, returnedQty, {
+        kind: 'return', reason: `Item returned to seller (condition: ${condition || 'used'})`, actorId: req.user._id, actorRole: 'vendor',
+      });
 
       order.markModified('items');
       order.markModified('vendorOrders');
@@ -3301,6 +3313,80 @@ router.patch(
     }
   }
 );
+
+/* ======================================================
+   STOP A SCHEDULED ITEM REFUND (vendor) — own items only; see
+   canStopItemRefund for what a seller may not stop. Reason required.
+====================================================== */
+
+router.patch(
+  '/orders/:orderId/items/:itemId/scheduled-refund/stop',
+  authMiddleware,
+  requireApprovedVendor,
+  async (req, res) => {
+    const { orderId, itemId } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(orderId)) return res.status(400).json({ error: 'Invalid order id' });
+    if (!mongoose.Types.ObjectId.isValid(itemId)) return res.status(400).json({ error: 'Invalid item id' });
+    try {
+      const order = await Order.findById(orderId);
+      if (!order) return res.status(404).json({ error: 'Order not found' });
+      const item = findOrderItem(order, itemId);
+      if (!item) return res.status(404).json({ error: 'Item not found' });
+
+      const check = canStopItemRefund(item, 'vendor', req.vendor._id);
+      if (!check.ok) return res.status(400).json({ error: check.error });
+
+      const reason = String(req.body?.reason || '').trim().slice(0, 500);
+      if (!reason) return res.status(400).json({ error: 'Please give a reason for stopping this refund' });
+
+      const { restored } = stopItemRefund(order, item, { reason, actorId: req.user._id, actorRole: 'vendor' });
+      order.markModified('items');
+      order.markModified('vendorOrders');
+      await order.save();
+      res.json({ success: true, restored });
+    } catch (err) {
+      console.error('Vendor stop scheduled refund error:', err);
+      res.status(500).json({ error: 'Failed to stop the refund' });
+    }
+  }
+);
+
+/* ======================================================
+   STOP AN ORDER-LEVEL REFUND SCHEDULE (vendor) — only when every item in
+   the order is this seller's and none is a CJ order (CJ-cancelled orders
+   can't be revived — admin only). Reason required.
+====================================================== */
+
+router.patch('/orders/:id/cancel-refund', authMiddleware, requireApprovedVendor, async (req, res) => {
+  if (!mongoose.Types.ObjectId.isValid(req.params.id)) return res.status(400).json({ error: 'Invalid order id' });
+  try {
+    const order = await Order.findById(req.params.id);
+    if (!order) return res.status(404).json({ error: 'Order not found' });
+
+    const vendorId = String(req.vendor._id);
+    if (!order.items.every((i) => String(i.vendorId) === vendorId)) {
+      return res.status(403).json({ error: 'This order includes other sellers — contact Sell4Life support to stop its refund' });
+    }
+    if (order.items.some((i) => i.cjOrderId && i.status === 'Cancelled')) {
+      return res.status(400).json({ error: 'The supplier (CJ) order has already been cancelled, so the customer must be refunded. Contact Sell4Life support if something is wrong.' });
+    }
+    if (!order.refundScheduledAt || order.paymentStatus !== 'refund_scheduled') {
+      return res.status(400).json({ error: 'No scheduled refund to stop' });
+    }
+
+    const reason = String(req.body?.reason || '').trim().slice(0, 500);
+    if (!reason) return res.status(400).json({ error: 'Please give a reason for stopping this refund' });
+
+    stopOrderRefundSchedule(order, { who: 'vendor', reason });
+    order.markModified('items');
+    order.markModified('vendorOrders');
+    await order.save();
+    res.json({ success: true });
+  } catch (err) {
+    console.error('Vendor stop order refund error:', err);
+    res.status(500).json({ error: 'Failed to stop the refund' });
+  }
+});
 
 /* ======================================================
    APPROVE ITEM CANCEL (per-item — vendor approves customer cancel request)
@@ -3331,6 +3417,7 @@ router.patch(
       if (item.status !== 'Cancel Requested')
         return res.status(400).json({ error: 'Item is not awaiting cancel approval' });
 
+      item.statusBeforeCancel = item.status;
       item.status      = 'Cancelled';
       item.cancelledAt = new Date();
 
@@ -3345,7 +3432,14 @@ router.patch(
 
       pushUniqueHistory(order, 'Cancelled', `${item.name} cancellation approved by vendor`);
 
-      await triggerItemRefund(order, item, Number(item.quantity), req.user._id);
+      // Refund held 24h (refundWorker executes it) so a mistaken click can be stopped.
+      const outstandingQty = Math.max(0, Number(item.quantity || 0) - Number(item.refundedQuantity || 0));
+      const isPaid = ['paid', 'partially_refunded'].includes((order.paymentStatus || '').toLowerCase());
+      if (isPaid && order.paymentIntentId && outstandingQty > 0) {
+        scheduleItemRefund(order, item, outstandingQty, {
+          kind: 'cancel', reason: 'Customer cancellation approved by seller', actorId: req.user._id, actorRole: 'vendor',
+        });
+      }
 
       order.markModified('items');
       order.markModified('vendorOrders');
