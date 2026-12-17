@@ -1,4 +1,4 @@
-import { scheduleRefund, triggerItemRefund, holdItemForCjCancelDenied, finalizeCjCancelHold, abandonCjCancelHold, CJ_CANCEL_HOLD_HOURS } from '../utils/refundLogic.js';
+import { scheduleRefund, triggerItemRefund, holdItemForCjCancelDenied, finalizeCjCancelHold, abandonCjCancelHold, CJ_CANCEL_HOLD_HOURS, scheduleItemRefund, stopItemRefund, canStopItemRefund, isItemRefundScheduled, stopOrderRefundSchedule } from '../utils/refundLogic.js';
 import { mailReturnStatusChange, mailOrderCancelled, mailCancellationReversed, mailCancelHeld, mailOrderConfirmation, mailNewOrderVendor, mailRefundConfirmed } from '../utils/email.js';
 import {
   canUpdateItemStatus,
@@ -188,7 +188,7 @@ router.get('/', authMiddleware, adminMiddleware, async (req, res) => {
       // goodwill refunds still in their 24h window.
       orders = orders.filter((o) =>
         ['refunded', 'partially_refunded', 'refund_scheduled'].includes(o.paymentStatus)
-        || (o.items || []).some((i) => i.goodwillRefund && i.refundStatus === 'scheduled')
+        || (o.items || []).some((i) => (i.goodwillRefund && i.refundStatus === 'scheduled') || isItemRefundScheduled(i))
       );
     } else if (status && status !== 'all') {
       orders = orders.filter((o) => o.status === status);
@@ -1124,31 +1124,33 @@ router.patch('/:id/items/:itemId/cancel', authMiddleware, adminMiddleware, async
       pushItemHistory(item, {
         type: 'cj_cancel_confirmed',
         status: 'processed',
-        note: 'CJ confirmed the cancellation — nothing was dispatched, refunding immediately',
+        note: 'CJ confirmed the cancellation — nothing was dispatched, refund scheduled',
       });
     }
 
     const isPaid = ['paid', 'partially_refunded'].includes((order.paymentStatus || '').toLowerCase());
     const outstandingQty = Math.max(0, Number(item.quantity || 0) - Number(item.refundedQuantity || 0));
+    const cancelReason = String(req.body?.reason || '').trim().slice(0, 500) || 'Cancelled by admin';
 
-    let refundResult = null;
+    // Refund held 24h (refundWorker executes it) so a mistaken click can be stopped.
+    let scheduled = null;
     if (isPaid && order.paymentIntentId && outstandingQty > 0 && item.refundStatus !== 'processed') {
-      refundResult = await triggerItemRefund(order, item, outstandingQty, req.user._id);
+      scheduled = scheduleItemRefund(order, item, outstandingQty, {
+        kind: 'cancel', reason: cancelReason, actorId: req.user._id, actorRole: 'admin',
+      });
     }
 
-    pushUniqueHistory(
-      order,
-      'Cancelled',
-      `Admin cancelled item: "${item.name}"${refundResult && !refundResult.success ? ' (refund failed — see below)' : ''}`
-    );
+    pushUniqueHistory(order, 'Cancelled', `Admin cancelled item: "${item.name}" — ${cancelReason}`);
 
     order.markModified('items');
     await order.save();
 
     res.json({
       success: true,
-      refunded: !!(refundResult && refundResult.success),
-      refundedAmount: refundResult?.refundedAmount,
+      refunded: false,
+      refundScheduled: !!scheduled,
+      amount: scheduled?.amount,
+      scheduledAt: scheduled?.scheduledAt,
     });
   } catch (err) {
     console.error('Admin item cancel error:', err);
@@ -1310,7 +1312,7 @@ router.patch('/:id/status', authMiddleware, adminMiddleware, async (req, res) =>
           pushItemHistory(item, {
             type: 'cj_cancel_confirmed',
             status: 'processed',
-            note: 'CJ confirmed the cancellation — nothing was dispatched, refunding immediately',
+            note: 'CJ confirmed the cancellation — nothing was dispatched, refund scheduled',
           });
         }
       }
@@ -1326,14 +1328,16 @@ router.patch('/:id/status', authMiddleware, adminMiddleware, async (req, res) =>
       // Mixed outcome: some items held, some genuinely cancelled. The
       // whole-order refund below refunds the ENTIRE remaining Stripe
       // balance with no per-item split — wrong here, since it would also
-      // refund for the held item(s). Refund only the items CJ actually
-      // confirmed, immediately (safe: nothing shipped for those).
+      // refund for the held item(s). Schedule refunds (24h, stoppable) only
+      // for the items CJ actually confirmed (nothing shipped for those).
       if (anyHeld && order.paymentStatus === 'paid' && order.paymentIntentId) {
         for (const item of order.items) {
           if (item.status !== 'Cancelled' || item.refundStatus === 'processed') continue;
           const outstandingQty = Math.max(0, Number(item.quantity || 0) - Number(item.refundedQuantity || 0));
-          if (outstandingQty > 0) {
-            await triggerItemRefund(order, item, outstandingQty, req.user._id);
+          if (outstandingQty > 0 && !isItemRefundScheduled(item)) {
+            scheduleItemRefund(order, item, outstandingQty, {
+              kind: 'cancel', reason: 'Order cancelled by admin', actorId: req.user._id, actorRole: 'admin',
+            });
           }
         }
       }
@@ -1510,47 +1514,8 @@ router.patch('/:id/cancel-refund', authMiddleware, adminMiddleware, async (req, 
       });
     }
 
-    // clear order-level refund schedule
-    order.refundScheduledAt = null;
-    order.refundStatus = 'cancelled';
-
-    // restore payment state
-    if (order.paymentStatus === 'refund_scheduled') {
-      order.paymentStatus = 'paid';
-    }
-
-    // Reverse the fulfillment cancellation itself, not just the refund —
-    // otherwise the order is left permanently dead-ended at Cancelled with
-    // no way for the vendor to keep processing it, even though the money
-    // never actually left.
-    order.items.forEach((item) => {
-      item.refundScheduledAt = null;
-
-      if (item.refundStatus === 'scheduled') {
-        item.refundStatus = 'none';
-      }
-
-      if (item.status === 'Cancelled' && item.statusBeforeCancel) {
-        item.status = item.statusBeforeCancel;
-        item.statusBeforeCancel = '';
-        item.cancelledAt = undefined;
-      }
-    });
-
-    // clear vendor-level refund schedules and re-derive status from the
-    // now-reverted items instead of assuming a fixed end state
-    if (Array.isArray(order.vendorOrders)) {
-      order.vendorOrders.forEach((vo) => {
-        vo.refundScheduledAt = null;
-        if (vo.refundStatus === 'scheduled') vo.refundStatus = 'none';
-        vo.status = getDerivedVendorStatus(vo, order.items);
-      });
-    }
-
-    pushUniqueHistory(order, 'Refund Schedule Cancelled', 'Scheduled refund cancelled by admin — order reactivated');
-
-    // keep parent fulfillment status derived from vendor orders
-    order.status = getDerivedOrderStatus(order);
+    const stopReason = String(req.body?.reason || '').trim().slice(0, 500);
+    stopOrderRefundSchedule(order, { who: 'admin', reason: stopReason });
 
     await order.save();
 
@@ -1620,6 +1585,26 @@ router.post('/:id/items/:itemId/refund', authMiddleware, adminMiddleware, async 
     }
 
     const refund = calculateItemRefundAmount(item, refundQty);
+
+    // Money hasn't moved yet → hold it 24h (stoppable) like every other
+    // person-triggered refund. Only the "worker already refunded the whole
+    // order" bookkeeping case below records instantly (no money moves).
+    if (!order.stripeRefundId) {
+      const reason = String(req.body?.reason || '').trim().slice(0, 500);
+      if (!reason) return res.status(400).json({ error: 'Please give a reason for this refund' });
+      const scheduled = scheduleItemRefund(order, item, refundQty, {
+        kind: 'manual', reason, actorId: req.user._id, actorRole: 'admin',
+      });
+      order.markModified('items');
+      await order.save();
+      return res.json({
+        success: true,
+        scheduled: true,
+        amount: scheduled.amount,
+        scheduledAt: scheduled.scheduledAt,
+        refundStatus: item.refundStatus,
+      });
+    }
 
     let stripeRefundId = null;
 
@@ -1796,19 +1781,15 @@ router.patch('/:id/items/:itemId/return-refund/cancel', authMiddleware, adminMid
     if (!order) return res.status(404).json({ error: 'Order not found' });
     const item = findOrderItem(order, itemId);
     if (!item) return res.status(404).json({ error: 'Item not found' });
-    if (!item.returnRefundScheduled || item.refundStatus !== 'scheduled') {
-      return res.status(400).json({ error: 'No scheduled refund to cancel' });
-    }
-    item.returnRefundScheduled = false;
-    item.returnRefundQty = 0;
-    item.refundStatus = 'none';
-    item.refundScheduledAt = null;
-    pushItemHistory(item, { type: 'return_refund_cancelled', status: 'none', amount: 0, note: 'Scheduled refund cancelled by admin before it was processed', by: req.user._id });
-    pushUniqueHistory(order, 'Refund Cancelled', `Scheduled refund cancelled for ${item.name}`);
-    order.status = getDerivedOrderStatus(order);
+    const check = canStopItemRefund(item, 'admin');
+    if (!check.ok) return res.status(400).json({ error: check.error });
+    const reason = String(req.body?.reason || '').trim().slice(0, 500);
+    if (!reason) return res.status(400).json({ error: 'Please give a reason for stopping this refund' });
+    const { restored } = stopItemRefund(order, item, { reason, actorId: req.user._id, actorRole: 'admin' });
     order.markModified('items');
+    order.markModified('vendorOrders');
     await order.save();
-    res.json({ success: true });
+    res.json({ success: true, restored });
   } catch (err) {
     console.error('Cancel scheduled return refund error:', err);
     res.status(500).json({ error: 'Failed to cancel scheduled refund' });
@@ -1967,24 +1948,10 @@ router.patch('/:id/items/:itemId/mark-returned', authMiddleware, adminMiddleware
     applyMarkItemReturned(order, item, quantity, condition, req.user._id);
 
     // Refund is held 24h (refundWorker executes it) so a mistaken click
-    // can still be cancelled — it used to go to Stripe immediately.
-    const amount = calculateItemRefundAmount(item, returnedQty).total;
-    const scheduledAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
-    item.returnRefundScheduled = true;
-    item.returnRefundQty = returnedQty;
-    item.refundStatus = 'scheduled';
-    item.refundScheduledAt = scheduledAt;
-    item.refundReason = reason;
-
-    pushItemHistory(item, {
-      type: 'return_refund_scheduled',
-      status: 'scheduled',
-      quantity: returnedQty,
-      amount,
-      note: `Refund scheduled (executes in 24h unless cancelled). Reason: ${reason}`,
-      by: req.user._id,
+    // can still be stopped — it used to go to Stripe immediately.
+    const { amount, scheduledAt } = scheduleItemRefund(order, item, returnedQty, {
+      kind: 'return', reason, actorId: req.user._id, actorRole: 'admin',
     });
-    pushUniqueHistory(order, 'Refund Scheduled', `Refund of £${amount.toFixed(2)} for ${item.name} x${returnedQty} scheduled — executes in 24h unless cancelled`);
     order.status = getDerivedOrderStatus(order);
 
     order.markModified('items');
