@@ -43,6 +43,7 @@ import Product from '../models/product.js';
 
 import authMiddleware from '../middleware/authMiddleware.js';
 import adminMiddleware from '../middleware/adminMiddleware.js';
+import { queueOrderNotice, queueOrderNoticePerVendor, noticeMoney, noticeDate } from '../utils/orderNotices.js';
 
 const router = express.Router();
 
@@ -1141,6 +1142,7 @@ router.patch('/:id/items/:itemId/cancel', authMiddleware, adminMiddleware, async
     }
 
     pushUniqueHistory(order, 'Cancelled', `Admin cancelled item: "${item.name}" — ${cancelReason}`);
+    queueOrderNotice(order, item, `“${item.name}” was cancelled by Sell4Life. Reason: ${cancelReason}`);
 
     order.markModified('items');
     await order.save();
@@ -1411,6 +1413,10 @@ router.patch('/:id/status', authMiddleware, adminMiddleware, async (req, res) =>
 
     const alreadyRefunded =
       order.paymentStatus === 'refunded' || order.refundStatus === 'processed';
+
+    if (status === 'Cancelled') {
+      queueOrderNoticePerVendor(order, () => 'This order was cancelled by Sell4Life.');
+    }
 
     const shouldScheduleRefund = (status === 'Cancelled' && !anyHeld) || status === 'Returned';
 
@@ -1761,6 +1767,9 @@ router.post('/:id/items/:itemId/goodwill-refund', authMiddleware, adminMiddlewar
     });
 
     pushUniqueHistory(order, 'Goodwill Refund Scheduled', `Goodwill refund of £${refundAmount.toFixed(2)} scheduled for ${item.name} (paid by ${payer})`);
+    queueOrderNotice(order, item,
+      `Sell4Life scheduled a goodwill refund of ${noticeMoney(refundAmount)} for “${item.name}” — no return needed. It will be sent on ${noticeDate(item.refundScheduledAt)}.`
+    );
 
     order.markModified('items');
     await order.save();
@@ -1831,6 +1840,7 @@ router.patch('/:id/items/:itemId/goodwill-refund/cancel', authMiddleware, adminM
     });
 
     pushUniqueHistory(order, 'Goodwill Refund Cancelled', `Goodwill refund cancelled for ${item.name}`);
+    queueOrderNotice(order, item, `The scheduled goodwill refund for “${item.name}” was cancelled by Sell4Life.`);
 
     order.markModified('items');
     await order.save();

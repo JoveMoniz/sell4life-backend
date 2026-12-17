@@ -1,8 +1,11 @@
 import mongoose from 'mongoose';
 
 const messageSchema = new mongoose.Schema({
-  sender:     { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
-  senderRole: { type: String, enum: ['buyer', 'vendor'], required: true },
+  // 'system' = an automatic Sell4Life order notice (refund scheduled,
+  // item cancelled, return approved…) — see utils/orderNotices.js. It has
+  // no human sender.
+  sender:     { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: function () { return this.senderRole !== 'system'; } },
+  senderRole: { type: String, enum: ['buyer', 'vendor', 'system'], required: true },
   body:       { type: String, required: true, maxlength: 2000, trim: true },
 
   // Make-an-offer (casual/refurbished only, product.acceptOffers must be
@@ -10,7 +13,7 @@ const messageSchema = new mongoose.Schema({
   // in the existing thread. offerAmount is the buyer's proposed price;
   // acceptance is server-verified again at checkout, never trusted from the
   // client, so this record is the sole source of truth for that price.
-  type:            { type: String, enum: ['text', 'offer'], default: 'text' },
+  type:            { type: String, enum: ['text', 'offer', 'system'], default: 'text' },
   offerAmount:     { type: Number, min: 0.01 },
   offerStatus:     { type: String, enum: ['pending', 'accepted', 'rejected', 'countered', 'expired', 'completed'] },
   offerExpiresAt:  { type: Date },

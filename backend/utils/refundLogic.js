@@ -1,6 +1,7 @@
 import stripe from '../config/stripe.js';
 import { pushUniqueHistory, pushItemHistory } from './historyLogic.js';
 import { getDerivedOrderStatus, getDerivedVendorStatus } from './orderLogic.js';
+import { queueOrderNotice, queueOrderNoticePerVendor, noticeMoney, noticeDate } from './orderNotices.js';
 import { calculateItemRefundAmount } from './returnLogic.js';
 import { convertRefundToChargeCurrency, convertChargeToGbp } from './chargeCurrency.js';
 import { recordStripeFeeLossOnce } from './platformExpense.js';
@@ -54,6 +55,10 @@ export function scheduleRefund(order) {
     new Date(now.getTime() + 1000)
   );
 
+  queueOrderNoticePerVendor(order, () =>
+    `A full refund for this order has been scheduled. It will be sent to the original payment method on ${noticeDate(refundTime)} — banks usually take 5–10 working days to show it.`
+  );
+
   // ========================
   // VENDOR SYNC
   // ========================
@@ -85,6 +90,10 @@ export function holdItemForCjCancelDenied(order, item, reason) {
     note: `Cancellation requested but CJ could not stop the shipment${reason ? ` (${reason})` : ''} — we'll keep checking with the supplier and refund as soon as the cancellation is confirmed`,
   });
 
+  queueOrderNotice(order, item,
+    `Cancellation of “${item.name}” requested, but the supplier may already have dispatched it. We're checking with them and will refund automatically as soon as they confirm.`
+  );
+
   pushUniqueHistory(
     order,
     'Cancel Held',
@@ -113,6 +122,10 @@ export function abandonCjCancelHold(order, item, actorNote) {
     amount: 0,
     note: `Cancellation abandoned${actorNote ? ` (${actorNote})` : ''} — CJ never confirmed it could stop the shipment, so the order continues as normal instead of retrying.`,
   });
+
+  queueOrderNotice(order, item,
+    `The cancellation of “${item.name}” could not be completed — the supplier had already dispatched it, so the order continues as normal.`
+  );
 
   pushUniqueHistory(
     order,
@@ -266,11 +279,18 @@ export async function triggerItemRefund(order, item, refundQty, actorId) {
 
     await recordStripeFeeLossOnce(order);
 
+    queueOrderNotice(order, item,
+      `Refund of ${noticeMoney(refundTotal)} for “${item.name}” ×${qty} has been sent to the original payment method. Banks usually take 5–10 working days to show it.`
+    );
+
     return { success: true, stripeRefundId, refundedAmount: refundTotal, cappedFrom };
   } catch (err) {
     console.error('triggerItemRefund error:', err);
     item.refundStatus = 'failed';
     pushUniqueHistory(order, 'Refund Failed', `Auto-refund failed for ${item.name}: ${err.message}`);
+    queueOrderNotice(order, item,
+      `The refund for “${item.name}” could not be completed automatically. It will be retried — the seller and Sell4Life have been alerted.`
+    );
     return { success: false, error: err.message };
   }
 }
@@ -316,6 +336,11 @@ export function scheduleItemRefund(order, item, qty, { kind, reason = '', actorI
     order,
     'Refund Scheduled',
     `£${amount.toFixed(2)} refund for "${item.name}" ×${q} scheduled by ${who} (${KIND_LABEL[kind] || kind}) — executes in 24h unless stopped`
+  );
+
+  const why = { cancel: 'item cancelled', return: 'return received', manual: 'refund approved by Sell4Life' }[kind] || KIND_LABEL[kind] || kind;
+  queueOrderNotice(order, item,
+    `Refund of ${noticeMoney(amount)} for “${item.name}” ×${q} scheduled (${why}). It will be sent to the original payment method on ${noticeDate(scheduledAt)} — banks usually take 5–10 working days to show it.`
   );
 
   return { amount, scheduledAt };
@@ -376,6 +401,9 @@ export function stopItemRefund(order, item, { reason = '', actorId = null, actor
     by: actorId,
   });
   pushUniqueHistory(order, 'Refund Stopped', `"${item.name}" — £${amount.toFixed(2)} refund stopped by ${who}: ${reason}`);
+  queueOrderNotice(order, item,
+    `The scheduled refund of ${noticeMoney(amount)} for “${item.name}” was stopped by ${actorRole === 'vendor' ? 'the seller' : 'Sell4Life'}${restored ? ' and the cancellation was undone — the item is active again' : ''}. Reason: ${reason}`
+  );
 
   order.vendorOrders?.forEach((vo) => {
     if (String(vo.vendorId) === String(item.vendorId)) vo.status = getDerivedVendorStatus(vo, order.items);
@@ -426,4 +454,8 @@ export function stopOrderRefundSchedule(order, { who = 'admin', reason = '' } = 
     `Scheduled refund stopped by ${whoLabel} — order reactivated${reason ? `. Reason: ${reason}` : ''}`
   );
   order.status = getDerivedOrderStatus(order);
+
+  queueOrderNoticePerVendor(order, () =>
+    `The scheduled refund for this order was stopped by ${who === 'vendor' ? 'the seller' : 'Sell4Life'} and the order is active again.${reason ? ` Reason: ${reason}` : ''}`
+  );
 }

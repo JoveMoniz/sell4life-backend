@@ -5,6 +5,7 @@
 
 import { pushUniqueHistory, pushItemHistory } from './historyLogic.js';
 import { getDerivedOrderStatus } from './orderLogic.js';
+import { queueOrderNotice } from './orderNotices.js';
 import cjProvider from './shippingProviders/cjdropshipping.js';
 import { decryptCredential } from './shippingProviders/registry.js';
 import Vendor from '../models/vendor.js';
@@ -142,6 +143,11 @@ export function applyReturnRequest(order, item, quantity, reason, userId, reason
     `Return requested for ${item.name} x${requestedQty}`
   );
 
+  queueOrderNotice(order, item,
+    `The buyer requested a return of “${item.name}” ×${requestedQty}${reason ? ` — reason: ${reason}` : ''}. The seller will review it.`,
+    { toBuyer: false, toVendor: true }
+  );
+
   order.status = getDerivedOrderStatus(order);
 
   return order;
@@ -207,6 +213,10 @@ export function applyReturnApproval(order, item, quantity, adminOrVendorId) {
   order.returnApprovedAt = new Date();
 
   pushUniqueHistory(order, 'Return Approved', `Return approved for ${item.name} x${approvedQty}`);
+
+  queueOrderNotice(order, item,
+    `The return of “${item.name}” ×${approvedQty} has been approved. Please send the item back — the refund is scheduled once the seller receives it.`
+  );
 
   order.status = getDerivedOrderStatus(order);
 
@@ -329,6 +339,10 @@ export function applyReturnRejection(order, item, reason, adminOrVendorId) {
   item.returnRequestedQuantity = 0;
 
   pushUniqueHistory(order, 'Return Rejected', `Return rejected for ${item.name}`);
+
+  queueOrderNotice(order, item,
+    `The return request for “${item.name}” was declined.${reason ? ` Reason: ${reason}` : ''}`
+  );
 
   order.status = getDerivedOrderStatus(order);
 
