@@ -2,7 +2,7 @@
 // REFUND WORKER (FINAL CLEAN VERSION)
 // ======================================================
 import { pushUniqueHistory, pushItemHistory } from '../utils/historyLogic.js';
-import { getDerivedOrderStatus } from '../utils/orderLogic.js';
+import { getDerivedOrderStatus, getDerivedVendorStatus } from '../utils/orderLogic.js';
 import { calculateItemRefundAmount } from '../utils/returnLogic.js';
 import { finalizeCjCancelHold, CJ_CANCEL_RETRY_INTERVAL_HOURS, CJ_CANCEL_MAX_RETRY_HOURS, triggerItemRefund } from '../utils/refundLogic.js';
 import { convertRefundToChargeCurrency, convertChargeToGbp } from '../utils/chargeCurrency.js';
@@ -290,7 +290,7 @@ async function processGoodwillRefunds(now) {
         item.refundStatus = 'failed';
         item.refundScheduledAt = null;
         pushUniqueHistory(order, 'Goodwill Refund Failed', `Goodwill refund failed for ${item.name}: ${err.message}`);
-        queueOrderNotice(order, item, `The goodwill refund for “${item.name}” could not be completed automatically — the seller and Sell4Life have been alerted.`);
+        queueOrderNotice(order, item, `The goodwill refund for “${item.name}” could not be completed automatically. The seller and Sell4Life have been alerted and will retry it.`);
       }
     }
 
@@ -309,8 +309,260 @@ async function processGoodwillRefunds(now) {
   }
 }
 
+// ======================================================
+// ORDER-LEVEL REFUND, ITEM BY ITEM — used when a full Stripe refund would
+// be wrong (some items already refunded, or not every item is being
+// refunded). triggerItemRefund caps each refund at what's left on the
+// charge, records it, marks failures and posts the notices.
+// ======================================================
+async function processOrderRefundPerItem(order, targets) {
+  order.refundScheduledAt = null;
+
+  for (const item of targets) {
+    item.refundScheduledAt = null;
+    const outstandingQty = Math.max(0, Number(item.quantity || 0) - Number(item.refundedQuantity || 0));
+    if (outstandingQty <= 0) {
+      item.refundStatus = 'processed';
+      continue;
+    }
+    item.refundStatus = 'none';
+    await triggerItemRefund(order, item, outstandingQty, null);
+  }
+
+  (order.vendorOrders || []).forEach((vo) => {
+    vo.refundScheduledAt = null;
+    if (vo.refundStatus === 'scheduled') vo.refundStatus = 'none';
+    vo.status = getDerivedVendorStatus(vo, order.items);
+  });
+
+  const refundedSome = order.items.some((i) => ['processed', 'partially_refunded'].includes(i.refundStatus));
+  order.paymentStatus = order.items.every((i) => i.refundStatus === 'processed')
+    ? 'refunded'
+    : refundedSome ? 'partially_refunded' : 'paid';
+  order.refundStatus = order.paymentStatus === 'refunded' ? 'processed'
+    : order.items.some((i) => i.refundStatus === 'failed') ? 'failed'
+    : refundedSome ? 'partially_refunded' : 'none';
+
+  order.status = getDerivedOrderStatus(order);
+  pushUniqueHistory(order, 'Refund Processed', 'Scheduled order refund processed item by item');
+  order.markModified('items');
+  order.markModified('vendorOrders');
+  await order.save();
+}
+
+const START_TIME = new Date('2026-04-25T21:00:00Z');
+
+// Whole-order refund schedules (scheduleRefund) that are due.
+export async function processScheduledOrderRefunds(now) {
+    const orders = await Order.find({
+      paymentStatus: 'refund_scheduled',
+      refundScheduledAt: { $lte: now },
+      createdAt: { $gte: START_TIME },
+    });
+
+    console.log('🔍 Orders found:', orders.length);
+
+    for (const order of orders) {
+      console.log('👉 Processing order:', order._id);
+
+      try {
+        // ============================================
+        // SAFETY CHECKS
+        // ============================================
+
+        if (!order.paymentIntentId) {
+          console.log('❌ Missing paymentIntentId');
+          continue;
+        }
+
+        if (order.paymentStatus !== 'refund_scheduled') {
+          console.log('⚠ Skipping invalid paymentStatus:', order.paymentStatus);
+          continue;
+        }
+
+        // ============================================
+        // PREVENT DUPLICATE REFUNDS
+        // ============================================
+
+        if (order.refundedAt || order.stripeRefundId) {
+          console.log('⚠ Refund already processed');
+          continue;
+        }
+
+        console.log('🚀 Sending refund to Stripe...');
+
+        // ============================================
+        // LOCK REFUND PROCESSING
+        // ============================================
+
+        // Items this order-level schedule is for (item-level 24h
+        // schedules, goodwill and CJ holds have their own processors).
+        const targets = order.items.filter((item) =>
+          item.refundStatus === 'scheduled'
+          && !item.returnRefundScheduled && !item.goodwillRefund && !item.cjCancelDenied
+        );
+
+        const alreadyRefundedItems = order.items.some(
+          (item) =>
+            Number(item.refundedQuantity || 0) > 0 ||
+            Number(item.refundedAmount || 0) > 0 ||
+            ['processed', 'partially_refunded', 'processing'].includes(item.refundStatus)
+        );
+
+        // One full Stripe refund only when EVERY item is being refunded
+        // and nothing was refunded before. Otherwise refund item by item
+        // (capped against what's left on the charge) — this used to just
+        // give up here, leaving the remaining items unrefunded forever,
+        // and a full refund would also have refunded items that were
+        // never cancelled (e.g. another seller's delivered item).
+        if (alreadyRefundedItems || targets.length !== order.items.length) {
+          console.log('↩️ Order-level refund processed per item:', order._id, targets.length);
+          await processOrderRefundPerItem(order, targets);
+          continue;
+        }
+
+        order.paymentStatus = 'refund_processing';
+        order.refundStatus = 'processing';
+
+        await order.save();
+
+        console.log('🚀 Sending refund to Stripe...');
+
+        // ============================================
+        // STRIPE REFUND
+        // ============================================
+
+        const refund = await stripe.refunds.create({
+          payment_intent: order.paymentIntentId,
+        });
+
+        console.log('✅ Stripe refund SUCCESS:', refund.id);
+
+        // ============================================
+        // UPDATE ORDER
+        // ============================================
+
+        order.paymentStatus = 'refunded';
+        order.refundStatus = 'processed';
+
+        order.refundedAt = new Date();
+
+        order.refundScheduledAt = null;
+
+        // save stripe refund id
+        order.stripeRefundId = refund.id;
+
+        // ============================================
+        // CLEAN VENDOR ORDERS
+        // ============================================
+
+        order.items.forEach((item) => {
+          item.refundScheduledAt = null;
+
+          // An item-level 24h schedule is covered by this full refund too.
+          if (item.returnRefundScheduled) {
+            item.returnRefundScheduled = false;
+            item.returnRefundQty = 0;
+            item.scheduledRefundKind = '';
+            item.scheduledRefundBy = '';
+            item.scheduledRefundAmount = 0;
+            item.refundStatusBeforeSchedule = '';
+          }
+
+          if (item.refundStatus === 'scheduled') {
+            // This full-order refund only ever flipped refundStatus to
+            // 'processed' without recording what each item actually got
+            // back — leaving item.refundedAmount at 0 forever, which made
+            // goodwill's maxGoodwill calc (price - refundedAmount) think
+            // nothing had been refunded and kept offering the full price.
+            const outstandingQty = Number(item.quantity || 0) - Number(item.refundedQuantity || 0);
+            if (outstandingQty > 0) {
+              const amount = calculateItemRefundAmount(item, outstandingQty).total;
+              item.refundedQuantity = Number(item.refundedQuantity || 0) + outstandingQty;
+              item.refundedAmount   = Number(item.refundedAmount   || 0) + amount;
+              item.refundedAt       = new Date();
+            }
+            item.refundStatus = 'processed';
+          }
+
+          // =========================================
+          // FINALIZE CANCELLED ITEMS
+          // =========================================
+
+          if (item.status === 'Cancel Requested') {
+            item.status = 'Cancelled';
+          }
+        });
+
+        // ============================================
+        // CLEAN ITEMS
+        // ============================================
+
+        order.items.forEach((item) => {
+          item.refundScheduledAt = null;
+
+          if (item.refundStatus === 'scheduled') {
+            item.refundStatus = 'processed';
+          }
+        });
+
+        // Called after the item updates above so it sees every item's
+        // final refundedAmount/status — this is a full-order refund, so
+        // the whole fee is lost, but recordStripeFeeLossOnce recomputes
+        // that from current item state rather than assuming 100%.
+        await recordStripeFeeLossOnce(order);
+
+        queueOrderNoticePerVendor(order, () =>
+          'The full refund for this order has been sent to the original payment method. Banks usually take 5–10 working days to show it.'
+        );
+
+        // ============================================
+        // HISTORY (NO DUPLICATES)
+        // ============================================
+
+        order.status = getDerivedOrderStatus(order);
+
+        pushUniqueHistory(order, 'Refunded', 'Processed by worker');
+
+        order.markModified('vendorOrders');
+        order.markModified('items');
+
+        await order.save();
+
+        console.log('💾 DB updated to REFUNDED');
+      } catch (err) {
+        console.error('💥 STRIPE ERROR:', err.message);
+        // Don't leave the order stuck in 'refund_processing' with nobody
+        // told: mark the items failed so the seller's "Retry refund" and
+        // admin tools pick it up, and notify both sides.
+        try {
+          if (order.paymentStatus === 'refund_processing' && !order.stripeRefundId) {
+            order.paymentStatus = 'paid';
+            order.refundStatus = 'failed';
+            order.refundScheduledAt = null;
+            order.items.forEach((item) => {
+              if (item.refundStatus === 'scheduled' || item.refundStatus === 'processing') {
+                item.refundStatus = 'failed';
+                item.refundScheduledAt = null;
+              }
+            });
+            (order.vendorOrders || []).forEach((vo) => { vo.refundScheduledAt = null; });
+            pushUniqueHistory(order, 'Refund Failed', `Full-order refund failed: ${err.message}`);
+            queueOrderNoticePerVendor(order, () =>
+              'The refund for this order could not be completed automatically. The seller and Sell4Life have been alerted and will retry it.'
+            );
+            order.markModified('items');
+            order.markModified('vendorOrders');
+            await order.save();
+          }
+        } catch (e2) {
+          console.error('💥 Could not record refund failure:', e2.message);
+        }
+      }
+    }
+}
+
 export function startRefundWorker() {
-  const START_TIME = new Date('2026-04-25T21:00:00Z');
 
   setInterval(async () => {
     const now = new Date();
@@ -331,177 +583,7 @@ export function startRefundWorker() {
     }
 
     try {
-      const orders = await Order.find({
-        paymentStatus: 'refund_scheduled',
-        refundScheduledAt: { $lte: now },
-        createdAt: { $gte: START_TIME },
-      });
-
-      console.log('🔍 Orders found:', orders.length);
-
-      for (const order of orders) {
-        console.log('👉 Processing order:', order._id);
-
-        try {
-          // ============================================
-          // SAFETY CHECKS
-          // ============================================
-
-          if (!order.paymentIntentId) {
-            console.log('❌ Missing paymentIntentId');
-            continue;
-          }
-
-          if (order.paymentStatus !== 'refund_scheduled') {
-            console.log('⚠ Skipping invalid paymentStatus:', order.paymentStatus);
-            continue;
-          }
-
-          // ============================================
-          // PREVENT DUPLICATE REFUNDS
-          // ============================================
-
-          if (order.refundedAt || order.stripeRefundId) {
-            console.log('⚠ Refund already processed');
-            continue;
-          }
-
-          console.log('🚀 Sending refund to Stripe...');
-
-          // ============================================
-          // LOCK REFUND PROCESSING
-          // ============================================
-
-          const alreadyRefundedItems = order.items.some(
-            (item) =>
-              Number(item.refundedQuantity || 0) > 0 ||
-              Number(item.refundedAmount || 0) > 0 ||
-              ['processed', 'partially_refunded', 'processing'].includes(item.refundStatus)
-          );
-
-          if (alreadyRefundedItems) {
-            console.log('⚠ Item-level refunds already exist. Skipping worker refund.');
-
-            order.paymentStatus = 'partially_refunded';
-
-            await order.save();
-
-            continue;
-          }
-
-          order.paymentStatus = 'refund_processing';
-          order.refundStatus = 'processing';
-
-          await order.save();
-
-          console.log('🚀 Sending refund to Stripe...');
-
-          // ============================================
-          // STRIPE REFUND
-          // ============================================
-
-          const refund = await stripe.refunds.create({
-            payment_intent: order.paymentIntentId,
-          });
-
-          console.log('✅ Stripe refund SUCCESS:', refund.id);
-
-          // ============================================
-          // UPDATE ORDER
-          // ============================================
-
-          order.paymentStatus = 'refunded';
-          order.refundStatus = 'processed';
-
-          order.refundedAt = new Date();
-
-          order.refundScheduledAt = null;
-
-          // save stripe refund id
-          order.stripeRefundId = refund.id;
-
-          // ============================================
-          // CLEAN VENDOR ORDERS
-          // ============================================
-
-          order.items.forEach((item) => {
-            item.refundScheduledAt = null;
-
-            // An item-level 24h schedule is covered by this full refund too.
-            if (item.returnRefundScheduled) {
-              item.returnRefundScheduled = false;
-              item.returnRefundQty = 0;
-              item.scheduledRefundKind = '';
-              item.scheduledRefundBy = '';
-              item.scheduledRefundAmount = 0;
-              item.refundStatusBeforeSchedule = '';
-            }
-
-            if (item.refundStatus === 'scheduled') {
-              // This full-order refund only ever flipped refundStatus to
-              // 'processed' without recording what each item actually got
-              // back — leaving item.refundedAmount at 0 forever, which made
-              // goodwill's maxGoodwill calc (price - refundedAmount) think
-              // nothing had been refunded and kept offering the full price.
-              const outstandingQty = Number(item.quantity || 0) - Number(item.refundedQuantity || 0);
-              if (outstandingQty > 0) {
-                const amount = calculateItemRefundAmount(item, outstandingQty).total;
-                item.refundedQuantity = Number(item.refundedQuantity || 0) + outstandingQty;
-                item.refundedAmount   = Number(item.refundedAmount   || 0) + amount;
-                item.refundedAt       = new Date();
-              }
-              item.refundStatus = 'processed';
-            }
-
-            // =========================================
-            // FINALIZE CANCELLED ITEMS
-            // =========================================
-
-            if (item.status === 'Cancel Requested') {
-              item.status = 'Cancelled';
-            }
-          });
-
-          // ============================================
-          // CLEAN ITEMS
-          // ============================================
-
-          order.items.forEach((item) => {
-            item.refundScheduledAt = null;
-
-            if (item.refundStatus === 'scheduled') {
-              item.refundStatus = 'processed';
-            }
-          });
-
-          // Called after the item updates above so it sees every item's
-          // final refundedAmount/status — this is a full-order refund, so
-          // the whole fee is lost, but recordStripeFeeLossOnce recomputes
-          // that from current item state rather than assuming 100%.
-          await recordStripeFeeLossOnce(order);
-
-          queueOrderNoticePerVendor(order, () =>
-            'The full refund for this order has been sent to the original payment method. Banks usually take 5–10 working days to show it.'
-          );
-
-          // ============================================
-          // HISTORY (NO DUPLICATES)
-          // ============================================
-
-          order.status = getDerivedOrderStatus(order);
-
-          pushUniqueHistory(order, 'Refunded', 'Processed by worker');
-
-          order.markModified('vendorOrders');
-          order.markModified('items');
-
-          await order.save();
-
-          console.log('💾 DB updated to REFUNDED');
-        } catch (err) {
-          console.error('💥 STRIPE ERROR:', err.message);
-        }
-      }
+      await processScheduledOrderRefunds(now);
     } catch (err) {
       console.error('💥 WORKER ERROR:', err.message);
     }
