@@ -36,6 +36,7 @@ import { getPlatformConfig } from '../models/platformConfig.js';
 import { COOKIE_OPTS, createUniqueUsername, createToken, verifyToken } from '../utils/authTokens.js';
 import { buildRegistrationAttribution } from './auth.js';
 import { resolveChargeCurrency, convertGbpToCharge } from '../utils/chargeCurrency.js';
+import { queueOrderNotice, queueOrderNoticePerVendor } from '../utils/orderNotices.js';
 
 const router = express.Router();
 
@@ -843,6 +844,7 @@ router.patch('/:id/request-cancel', authMiddleware, async (req, res) => {
     });
 
     pushUniqueHistory(order, 'Cancel Requested', 'Requested by customer');
+    queueOrderNoticePerVendor(order, () => 'The buyer asked to cancel this order. Please approve or contact the buyer.', { toBuyer: false, toVendor: true });
     order.status = getDerivedOrderStatus(order);
 
     await order.save();
@@ -918,6 +920,7 @@ router.patch('/:id/items/:itemId/cancel-request', authMiddleware, async (req, re
     }
 
     pushUniqueHistory(order, 'Cancel Requested', `Cancel requested for ${item.name}`);
+    queueOrderNotice(order, item, `The buyer asked to cancel “${item.name}”. Please approve the cancellation or contact the buyer.`, { toBuyer: false, toVendor: true });
     order.status = getDerivedOrderStatus(order);
 
     await order.save();

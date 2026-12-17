@@ -12,6 +12,7 @@ import { recordStripeFeeLossOnce, recordGoodwillExpense } from '../utils/platfor
 
 import Order from '../models/order.js';
 import stripe from '../config/stripe.js';
+import { queueOrderNotice, queueOrderNoticePerVendor, noticeMoney } from '../utils/orderNotices.js';
 
 // ======================================================
 // CJ CANCEL HOLD — item-level. Never refunds on a blind timer: a held item
@@ -270,6 +271,10 @@ async function processGoodwillRefunds(now) {
             : `Goodwill refund of £${amount.toFixed(2)} processed for ${item.name}`
         );
 
+        queueOrderNotice(order, item,
+          `Goodwill refund of ${noticeMoney(amount)} for “${item.name}” has been sent to the original payment method. Banks usually take 5–10 working days to show it.`
+        );
+
         if (item.goodwillPaidBy === 'platform') {
           await recordGoodwillExpense({
             orderId: order._id,
@@ -285,6 +290,7 @@ async function processGoodwillRefunds(now) {
         item.refundStatus = 'failed';
         item.refundScheduledAt = null;
         pushUniqueHistory(order, 'Goodwill Refund Failed', `Goodwill refund failed for ${item.name}: ${err.message}`);
+        queueOrderNotice(order, item, `The goodwill refund for “${item.name}” could not be completed automatically — the seller and Sell4Life have been alerted.`);
       }
     }
 
@@ -421,6 +427,16 @@ export function startRefundWorker() {
           order.items.forEach((item) => {
             item.refundScheduledAt = null;
 
+            // An item-level 24h schedule is covered by this full refund too.
+            if (item.returnRefundScheduled) {
+              item.returnRefundScheduled = false;
+              item.returnRefundQty = 0;
+              item.scheduledRefundKind = '';
+              item.scheduledRefundBy = '';
+              item.scheduledRefundAmount = 0;
+              item.refundStatusBeforeSchedule = '';
+            }
+
             if (item.refundStatus === 'scheduled') {
               // This full-order refund only ever flipped refundStatus to
               // 'processed' without recording what each item actually got
@@ -463,6 +479,10 @@ export function startRefundWorker() {
           // the whole fee is lost, but recordStripeFeeLossOnce recomputes
           // that from current item state rather than assuming 100%.
           await recordStripeFeeLossOnce(order);
+
+          queueOrderNoticePerVendor(order, () =>
+            'The full refund for this order has been sent to the original payment method. Banks usually take 5–10 working days to show it.'
+          );
 
           // ============================================
           // HISTORY (NO DUPLICATES)

@@ -58,6 +58,7 @@ import { generateSlug } from './products.js';
 import { STRIPE_CONNECT_COUNTRIES, isStripeConnectCountry } from '../utils/stripeConnectCountries.js';
 import PlatformConfig, { getPlatformConfig } from '../models/platformConfig.js';
 import { buildRegistrationAttribution } from './auth.js';
+import { queueOrderNotice, queueOrderNoticePerVendor, noticeMoney, noticeDate } from '../utils/orderNotices.js';
 
 const router = express.Router();
 
@@ -2526,6 +2527,7 @@ router.patch('/orders/:id/status', authMiddleware, requireApprovedVendor, async 
     });
 
     if (status === 'Cancelled') {
+      if (vendorItems[0]) queueOrderNotice(order, vendorItems[0], 'The seller cancelled their items in this order.');
       scheduleRefund(order);
     }
 
@@ -2630,6 +2632,9 @@ router.post('/orders/:id/items/:itemId/goodwill-refund', authMiddleware, require
     });
 
     pushUniqueHistory(order, 'Goodwill Refund Scheduled', `Goodwill refund of £${refundAmount.toFixed(2)} scheduled for ${item.name}`);
+    queueOrderNotice(order, item,
+      `The seller scheduled a goodwill refund of ${noticeMoney(refundAmount)} for “${item.name}” — no return needed. It will be sent on ${noticeDate(item.refundScheduledAt)}.`
+    );
 
     order.markModified('items');
     await order.save();
@@ -2681,6 +2686,7 @@ router.patch('/orders/:id/items/:itemId/goodwill-refund/cancel', authMiddleware,
     });
 
     pushUniqueHistory(order, 'Goodwill Refund Cancelled', `Goodwill refund cancelled for ${item.name}`);
+    queueOrderNotice(order, item, `The scheduled goodwill refund for “${item.name}” was cancelled by the seller.`);
 
     order.markModified('items');
     await order.save();
@@ -2859,6 +2865,7 @@ router.patch(
         'Cancelled',
         `${vendor.storeName} cancelled item: "${item.name}" (out of stock / issue)`
       );
+      queueOrderNotice(order, item, `“${item.name}” was cancelled by the seller (out of stock or another issue).`);
 
       await order.save();
 
@@ -3431,6 +3438,7 @@ router.patch(
       order.status = getDerivedOrderStatus(order);
 
       pushUniqueHistory(order, 'Cancelled', `${item.name} cancellation approved by vendor`);
+      queueOrderNotice(order, item, `The cancellation request for “${item.name}” was approved by the seller.`);
 
       // Refund held 24h (refundWorker executes it) so a mistaken click can be stopped.
       const outstandingQty = Math.max(0, Number(item.quantity || 0) - Number(item.refundedQuantity || 0));

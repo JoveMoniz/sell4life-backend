@@ -235,6 +235,11 @@ const orderItemSchema = new mongoose.Schema({
           'goodwill_refund_processed',
           'goodwill_refund_cancelled',
 
+          // 24h-held refunds (cancel / return / manual) and their stop
+          'return_refund_scheduled',
+          'return_refund_cancelled',
+          'refund_schedule_stopped',
+
           'cj_cancel_held',
           'cj_cancel_hold_resolved',
           'cj_cancel_confirmed',
@@ -755,5 +760,17 @@ orderSchema.pre('validate', function () {
 /* ==============================
    EXPORT
 ============================== */
+
+// Post queued in-app order notices (utils/orderNotices.js) only after the
+// change they describe has actually been saved. Fire-and-forget: a failed
+// notice must never fail the order update itself.
+orderSchema.post('save', function postOrderNotices(doc) {
+  const notices = doc.$locals?.s4lNotices;
+  if (!notices?.length) return;
+  doc.$locals.s4lNotices = [];
+  import('../utils/orderNotices.js')
+    .then(({ flushOrderNotices }) => flushOrderNotices(doc, notices))
+    .catch((err) => console.error('[order-notice] flush failed:', err.message));
+});
 
 export default mongoose.models.Order || mongoose.model('Order', orderSchema);
