@@ -1434,7 +1434,9 @@ router.patch('/:id/status', authMiddleware, adminMiddleware, async (req, res) =>
 
     if (
       shouldScheduleRefund &&
-      order.paymentStatus === 'paid' &&
+      // partially_refunded too: an order where one item was refunded
+      // before still owes the rest (the worker refunds per item then).
+      ['paid', 'partially_refunded'].includes(order.paymentStatus) &&
       !alreadyScheduled &&
       !alreadyRefunded
     ) {
@@ -1449,6 +1451,9 @@ router.patch('/:id/status', authMiddleware, adminMiddleware, async (req, res) =>
       });
 
       order.items.forEach((item) => {
+        // Never re-schedule an item already fully refunded, or one with
+        // its own schedule (24h item refund, goodwill, CJ hold).
+        if (item.refundStatus === 'processed' || item.returnRefundScheduled || item.goodwillRefund || item.cjCancelDenied) return;
         if (item.status === 'Cancelled' || item.returnStatus === 'returned') {
           item.refundStatus = 'scheduled';
           item.refundScheduledAt = order.refundScheduledAt;

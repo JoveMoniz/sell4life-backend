@@ -2510,7 +2510,8 @@ router.patch('/orders/:id/status', authMiddleware, requireApprovedVendor, async 
     vendorItems.forEach((item) => {
       const wasStatus = item.status || 'Pending';
 
-      if (!item.status || ['Pending', 'Processing', 'Shipped'].includes(item.status)) {
+      const changed = !item.status || ['Pending', 'Processing', 'Shipped'].includes(item.status);
+      if (changed) {
         item.status = status;
       }
 
@@ -2518,7 +2519,9 @@ router.patch('/orders/:id/status', authMiddleware, requireApprovedVendor, async 
         item.deliveredAt = now;
       }
 
-      if (status === 'Cancelled') {
+      // Only items this request actually cancelled are due a refund —
+      // a delivered/returned/already-refunded item must not be swept in.
+      if (status === 'Cancelled' && changed && item.refundStatus !== 'processed') {
         item.cancelledAt = now;
         item.statusBeforeCancel = wasStatus;
 

@@ -289,7 +289,7 @@ export async function triggerItemRefund(order, item, refundQty, actorId) {
     item.refundStatus = 'failed';
     pushUniqueHistory(order, 'Refund Failed', `Auto-refund failed for ${item.name}: ${err.message}`);
     queueOrderNotice(order, item,
-      `The refund for “${item.name}” could not be completed automatically. It will be retried — the seller and Sell4Life have been alerted.`
+      `The refund for “${item.name}” could not be completed automatically. The seller and Sell4Life have been alerted and will retry it.`
     );
     return { success: false, error: err.message };
   }
