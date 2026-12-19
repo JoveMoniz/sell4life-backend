@@ -269,43 +269,42 @@ router.patch('/:id/reactivate', async (req, res) => {
 });
 
 /* ======================================================
-   SET VENDOR TIER
+   SELLER TYPE IS FIXED AT SIGNUP
+   A seller picks their type (casual / refurbished / professional /
+   enterprise) when they create their store, and it never changes: a
+   different type means a separate seller account. Changing it here would
+   skip the approval casual sellers don't need but the others do, leave
+   founding-seller places counted under the old type, and leave CJ products
+   on a type that shouldn't have them. The old route is kept only to refuse.
 ====================================================== */
-router.patch('/:id/tier', async (req, res) => {
+router.patch('/:id/tier', (req, res) => {
+  res.status(410).json({ message: 'A seller\'s type is fixed when they sign up. To sell as a different type, they need a separate seller account.' });
+});
+
+/* ======================================================
+   REFURBISHED "VERIFIED" BADGE (refurbished sellers only)
+====================================================== */
+router.patch('/:id/refurbished-badge', async (req, res) => {
   try {
     const { id } = req.params;
-    const { type, refurbishedBadge } = req.body;
-
-    const VALID_TIERS = ['casual', 'refurbished', 'professional', 'enterprise'];
-    if (!VALID_TIERS.includes(type)) {
-      return res.status(400).json({ message: `Invalid tier. Must be one of: ${VALID_TIERS.join(', ')}` });
-    }
-
+    const { refurbishedBadge } = req.body;
     if (!mongoose.Types.ObjectId.isValid(id)) {
       return res.status(400).json({ message: 'Invalid vendor ID' });
     }
-
-    const update = { type };
-    if (type === 'refurbished' && typeof refurbishedBadge === 'boolean') {
-      update.refurbishedBadge = refurbishedBadge;
+    if (typeof refurbishedBadge !== 'boolean') {
+      return res.status(400).json({ message: 'refurbishedBadge must be true or false' });
     }
-
-    // Auto-generate API key when upgrading to enterprise (only if not already set)
-    if (type === 'enterprise') {
-      const existing = await Vendor.findById(id).select('apiKey');
-      if (!existing?.apiKey) {
-        const { randomBytes } = await import('crypto');
-        update.apiKey = 's4l_' + randomBytes(24).toString('hex');
-      }
-    }
-
-    const vendor = await Vendor.findByIdAndUpdate(id, update, { new: true }).populate('userId', 'email');
+    const vendor = await Vendor.findById(id).select('type refurbishedBadge');
     if (!vendor) return res.status(404).json({ message: 'Vendor not found' });
-
-    res.json({ message: `Vendor tier updated to ${type}`, vendor });
+    if (vendor.type !== 'refurbished') {
+      return res.status(400).json({ message: 'The Verified badge is only for refurbished sellers' });
+    }
+    vendor.refurbishedBadge = refurbishedBadge;
+    await vendor.save();
+    res.json({ message: refurbishedBadge ? 'Verified badge on' : 'Verified badge off', refurbishedBadge });
   } catch (error) {
-    console.error('❌ Set vendor tier error:', error);
-    res.status(500).json({ message: 'Failed to update vendor tier' });
+    console.error('Set refurbished badge error:', error);
+    res.status(500).json({ message: 'Failed to update the badge' });
   }
 });
 
