@@ -299,7 +299,7 @@ export function mailEmailVerification({ to, name, verifyUrl }) {
   });
 }
 
-export function mailVendorStatusChange({ to, storeName, status }) {
+export function mailVendorStatusChange({ to, storeName, status, reason }) {
   const messages = {
     approved:    { heading: `Welcome, ${storeName}!`,       body: 'Your vendor account has been approved. You can now list products and start selling.' },
     suspended:   { heading: 'Account suspended',             body: 'Your vendor account has been suspended. Please contact support if you believe this is an error.' },
@@ -314,6 +314,7 @@ export function mailVendorStatusChange({ to, storeName, status }) {
     html: `<div style="font-family:sans-serif;max-width:560px;margin:0 auto">
       <h2 style="color:#0b6b6a">${heading}</h2>
       <p>${body}</p>
+      ${reason ? `<p><strong>Reason:</strong> ${String(reason).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])).replace(/\n/g, '<br>')}</p>` : ''}
       <hr style="border:none;border-top:1px solid #e5e7eb;margin:24px 0">
       <p style="font-size:12px;color:#9ca3af">Sell4Life</p>
     </div>`,

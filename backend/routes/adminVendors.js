@@ -206,11 +206,21 @@ router.patch('/:id/suspend', async (req, res) => {
       return res.status(400).json({ message: 'Invalid vendor ID' });
     }
 
+    const reason = String(req.body?.reason || '').trim();
+    if (reason.length < 5) {
+      return res.status(400).json({ message: 'Please give the reason for suspending this seller (at least 5 characters). It is emailed to them.' });
+    }
+    if (reason.length > 1000) {
+      return res.status(400).json({ message: 'Please keep the reason under 1000 characters.' });
+    }
+
     const vendor = await Vendor.findOneAndUpdate(
       { _id: id, status: 'approved' },
       {
         status: 'suspended',
         suspendedAt: new Date(),
+        suspendedReason: reason,
+        suspendedBy: req.user?._id || null,
       },
       { new: true }
     ).populate('userId', 'email');
@@ -222,7 +232,7 @@ router.patch('/:id/suspend', async (req, res) => {
     }
 
     if (vendor.userId?.email) {
-      mailVendorStatusChange({ to: vendor.userId.email, storeName: vendor.storeName, status: 'suspended' }).catch(() => {});
+      mailVendorStatusChange({ to: vendor.userId.email, storeName: vendor.storeName, status: 'suspended', reason }).catch(() => {});
     }
 
     res.json({ message: 'Vendor suspended', vendor });
@@ -247,6 +257,7 @@ router.patch('/:id/reactivate', async (req, res) => {
       { _id: id, status: 'suspended' },
       {
         status: 'approved',
+        reactivatedAt: new Date(),
       },
       { new: true }
     ).populate('userId', 'email');
