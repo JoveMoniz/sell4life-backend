@@ -116,6 +116,7 @@ export async function computeVendorBalance(vendorId) {
   let nextClearanceMs         = null;
   let nextReserveReleaseMs    = null;
   let totalReserveReleasedNet = 0; // lifetime sum of reserve that has already been released into pendingBalance
+  let totalClearingNet        = 0; // delivered, still inside the 30-day hold (HOLD_DAYS): non-reserve part net of commission + shipping — becomes available later (display only)
   const reserveByDate         = {}; // stores net-of-commission amount per future release date
   const releasedReserveByDate = {}; // stores net-of-commission amount per date reserve was actually released
 
@@ -188,6 +189,7 @@ export async function computeVendorBalance(vendorId) {
         totalShippingCleared += shippingValue;
       } else {
         if (!nextClearanceMs || clearsAt < nextClearanceMs) nextClearanceMs = clearsAt;
+        totalClearingNet += shippingValue;
       }
 
       if (itemValue === 0) return;
@@ -218,6 +220,7 @@ export async function computeVendorBalance(vendorId) {
 
         if (now < clearsAt) {
           if (!nextClearanceMs || clearsAt < nextClearanceMs) nextClearanceMs = clearsAt;
+          totalClearingNet += itemValue * (1 - ORDER_RESERVE_RATE) * (1 - ORDER_COMMISSION_RATE);
         } else {
           const releasedNow = itemValue * (1 - ORDER_RESERVE_RATE);
           totalGross += releasedNow;
@@ -304,6 +307,9 @@ export async function computeVendorBalance(vendorId) {
 
   return {
     pendingBalance, reservedBalance,
+    // Delivered but still inside the hold window (non-reserve part, net of
+    // commission) — not payable yet; display only.
+    clearingBalance: Number(totalClearingNet.toFixed(2)),
     // Cleared-only figures (for payout math)
     grossRevenue: Number(totalGross.toFixed(2)),
     totalRefunds: Number(totalRefunds.toFixed(2)),

@@ -1,6 +1,6 @@
 import { calculateVendorMetrics } from '../utils/vendorMetrics.js';
 import { mailPayoutProcessed, mailVendorStatusChange } from '../utils/email.js';
-import { computeVendorBalance, getFoundingSellerStatus, isWithinFoundingCutoff, stripeFeeRateForOrder } from '../utils/vendorBalance.js';
+import { computeVendorBalance, getFoundingSellerStatus, isWithinFoundingCutoff, stripeFeeRateForOrder, MIN_PAYOUT } from '../utils/vendorBalance.js';
 import { resolvePayoutCurrency, convertGbpToPayout } from '../utils/payoutCurrency.js';
 import { resolveCommissionRate, getFeeConfig, resolveCommissionRateForOrder } from '../utils/feeConfig.js';
 import { commissionAfterRefund } from '../utils/commission.js';
@@ -1129,6 +1129,79 @@ router.get('/financials', async (req, res) => {
    PAYOUT REQUESTS
 ====================================================== */
 
+/* ======================================================
+   PAYOUTS SUMMARY — what Sell4Life owes sellers right now.
+   Runs computeVendorBalance (the same figures each seller sees on their
+   own Payouts page) for every approved seller. Fine at current scale;
+   cache or compute on demand if the seller count grows large.
+====================================================== */
+router.get('/payouts/summary', async (req, res) => {
+  try {
+    const [vendors, requestedPayouts] = await Promise.all([
+      Vendor.find({ status: 'approved' })
+        .select('storeName storeSlug stripeAccountId payoutEnabled userId')
+        .populate('userId', 'email')
+        .lean(),
+      Payout.find({ status: 'requested' }).select('vendorId amount').lean(),
+    ]);
+
+    const requestedBy = {};
+    for (const p of requestedPayouts) {
+      const k = String(p.vendorId);
+      requestedBy[k] = (requestedBy[k] || 0) + Number(p.amount || 0);
+    }
+
+    const sellers = [];
+    const totals = { available: 0, requested: 0, clearing: 0, reserve: 0, sellersWithAvailable: 0 };
+    let nextReserveRelease = null;
+    let nextClearance = null;
+
+    // A few at a time — each balance walks that seller's orders.
+    for (let i = 0; i < vendors.length; i += 5) {
+      const batch = vendors.slice(i, i + 5);
+      const balances = await Promise.all(batch.map((v) => computeVendorBalance(v._id).catch((err) => {
+        console.error('Payout summary balance error:', v._id, err.message);
+        return null;
+      })));
+      batch.forEach((v, j) => {
+        const b = balances[j];
+        if (!b) return;
+        const available = Number(b.pendingBalance || 0);
+        const requested = Number((requestedBy[String(v._id)] || 0).toFixed(2));
+        const clearing = Number(b.clearingBalance || 0);
+        const reserve = Number(b.reservedBalance || 0);
+        totals.available += available;
+        totals.requested += requested;
+        totals.clearing += clearing;
+        totals.reserve += reserve;
+        if (available > 0) totals.sellersWithAvailable += 1;
+        if (b.nextReserveReleaseDate && (!nextReserveRelease || b.nextReserveReleaseDate < nextReserveRelease)) nextReserveRelease = b.nextReserveReleaseDate;
+        if (b.nextClearanceDate && (!nextClearance || b.nextClearanceDate < nextClearance)) nextClearance = b.nextClearanceDate;
+        if (available > 0 || requested > 0 || clearing > 0 || reserve > 0) {
+          sellers.push({
+            vendorId: v._id,
+            storeName: v.storeName || '',
+            storeSlug: v.storeSlug || '',
+            email: v.userId?.email || '',
+            available, requested, clearing, reserve,
+            belowMinimum: available > 0 && available < MIN_PAYOUT,
+            payoutReady: !!(v.stripeAccountId && v.payoutEnabled),
+            nextClearanceDate: b.nextClearanceDate || null,
+          });
+        }
+      });
+    }
+
+    for (const k of ['available', 'requested', 'clearing', 'reserve']) totals[k] = Number(totals[k].toFixed(2));
+    sellers.sort((a, b) => b.available - a.available || b.clearing - a.clearing);
+
+    res.json({ totals, sellers, minimumPayout: MIN_PAYOUT, nextReserveRelease, nextClearance, computedAt: new Date() });
+  } catch (err) {
+    console.error('Admin payouts summary error:', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
 router.get('/payouts', async (req, res) => {
   try {
     const { status = 'requested', q, period } = req.query;
@@ -1202,7 +1275,8 @@ router.get('/payouts', async (req, res) => {
     }));
 
     let result = payoutsWithEstimate;
-    if (q && q.trim()) {
+    const searching = !!(q && q.trim());
+    if (searching) {
       const needle = q.trim().toLowerCase();
       result = result.filter(p =>
         (p.vendorId?.storeName || '').toLowerCase().includes(needle) ||
@@ -1213,7 +1287,17 @@ router.get('/payouts', async (req, res) => {
       );
     }
 
-    res.json({ payouts: result });
+    // Totals for the current filters: over every matching payout (not just
+    // the 300 shown), except when searching — then over what the search found.
+    let totals;
+    if (searching) {
+      totals = { count: result.length, amount: Number(result.reduce((s, p) => s + Number(p.amount || 0), 0).toFixed(2)) };
+    } else {
+      const [agg] = await Payout.aggregate([{ $match: filter }, { $group: { _id: null, count: { $sum: 1 }, amount: { $sum: '$amount' } } }]);
+      totals = { count: agg?.count || 0, amount: Number((agg?.amount || 0).toFixed(2)) };
+    }
+
+    res.json({ payouts: result, totals });
   } catch (err) {
     console.error('Admin payouts list error:', err);
     res.status(500).json({ error: 'Server error' });
