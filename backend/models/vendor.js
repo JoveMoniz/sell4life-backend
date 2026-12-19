@@ -17,6 +17,11 @@ const vendorSchema = new mongoose.Schema(
 
     approvedAt: Date,
     suspendedAt: Date,
+    // Why the seller was suspended — required when admin suspends, emailed
+    // to the seller. Kept after reactivation as the last suspension record.
+    suspendedReason: { type: String, default: '' },
+    suspendedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    reactivatedAt: Date,
 
     storeName: {
       type: String,
