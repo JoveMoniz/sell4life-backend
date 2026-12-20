@@ -435,7 +435,7 @@ router.post('/invites', async (req, res) => {
 
     // Staff accounts are new, separate accounts.
     if (await User.exists({ email })) {
-      return res.status(409).json({ error: 'This email already has a Sell4Life account. Invite a different email (e.g. a work address), or add the existing account under "Add an existing account" below.' });
+      return res.status(409).json({ error: 'This email already has a Sell4Life account. Use "Add to team" on that account instead, or invite a different email.' });
     }
     const byEmail = await sellerStoresForEmail(email);
     if (byEmail.length) {
