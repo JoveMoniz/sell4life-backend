@@ -157,6 +157,7 @@ router.post('/', async (req, res) => {
     const set = { role: 'admin', adminLevel: level, adminAddedBy: req.user._id, adminAddedAt: new Date() };
     await User.updateOne({ _id: user._id, role: { $ne: 'admin' } }, { $set: set });
     Object.assign(user, set);
+    req.auditDetail = `Added ${user.email} to the team as ${LEVEL_LABELS[level]}`;
 
     res.json({ success: true, member: memberView(user) });
   } catch (err) {
@@ -191,6 +192,9 @@ router.patch('/:id', async (req, res) => {
 
     await User.updateOne({ _id: user._id, role: 'admin' }, { $set: { adminLevel: level } });
     user.adminLevel = level;
+    req.auditDetail = current === level
+      ? `Confirmed ${user.email} as ${LEVEL_LABELS[level]}`
+      : `Changed ${user.email} from ${LEVEL_LABELS[current] || current} to ${LEVEL_LABELS[level]}`;
     res.json({ success: true, member: memberView(user) });
   } catch (err) {
     console.error('Admin team level error:', err);
@@ -211,7 +215,9 @@ router.delete('/:id', async (req, res) => {
     const adminCount = await User.countDocuments({ role: 'admin' });
     if (adminCount <= 1) return res.status(400).json({ error: 'You can\'t remove the last admin' });
 
+    const was = effectiveAdminLevel(user);
     await User.updateOne({ _id: user._id, role: 'admin' }, { $set: { role: 'user', adminLevel: null } });
+    req.auditDetail = `Removed ${user.email} from the team (was ${LEVEL_LABELS[was] || was})`;
     res.json({ success: true });
   } catch (err) {
     console.error('Admin team remove error:', err);
