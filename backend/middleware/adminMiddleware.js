@@ -1,41 +1,60 @@
 /* ======================================================
    ADMIN AUTHORIZATION MIDDLEWARE
-   Ensures user is authenticated AND admin
+   Ensures the user is authenticated, is an admin, and has
+   the trust level this endpoint needs (utils/adminLevels.js).
+   Every successful admin change is written to the activity log.
 ====================================================== */
 
-export default function adminMiddleware(req, res, next) {
-  /* ======================================================
-     AUTHENTICATION CHECK
-     authMiddleware must run before this
-  ====================================================== */
+import { effectiveAdminLevel, isOwnerUser, levelRank, requiredLevelFor, normalizeApiPath, LEVEL_LABELS } from '../utils/adminLevels.js';
+import AdminAudit from '../models/adminAudit.js';
 
+export default function adminMiddleware(req, res, next) {
+  /* authMiddleware must run before this */
   if (!req.user) {
     return res.status(401).json({
       error: 'Authentication required',
     });
   }
 
-  /* ======================================================
-     ROLE CHECK
-  ====================================================== */
-
+  /* ROLE CHECK */
   if (String(req.user.role).toLowerCase() !== 'admin') {
     return res.status(403).json({
       error: 'Admin access required',
     });
   }
 
-  /* ======================================================
-     OWNER CHECK
-     Optional super-admin protection
-  ====================================================== */
+  /* OWNER (always full level) */
+  req.isOwner = isOwnerUser(req.user);
 
-  const ownerId = process.env.OWNER_USER_ID;
+  /* LEVEL CHECK */
+  const level = effectiveAdminLevel(req.user);
+  const required = requiredLevelFor(req.method, req.originalUrl);
+  req.adminLevel = level;
 
-  req.isOwner = Boolean(ownerId) && String(req.user._id) === String(ownerId);
-  /* ======================================================
-     CONTINUE
-  ====================================================== */
+  if (levelRank(level) < levelRank(required)) {
+    return res.status(403).json({
+      error: `This needs ${LEVEL_LABELS[required]} access. Your access level is ${LEVEL_LABELS[level] || level}.`,
+      code: 'ADMIN_LEVEL',
+      required,
+      level,
+    });
+  }
+
+  /* ACTIVITY LOG — successful changes only */
+  if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS' && !req._s4lAuditHooked) {
+    req._s4lAuditHooked = true;
+    res.on('finish', () => {
+      if (res.statusCode >= 400) return;
+      AdminAudit.create({
+        user: req.user._id,
+        email: req.user.email || '',
+        level,
+        method: req.method,
+        path: normalizeApiPath(req.originalUrl).slice(0, 300),
+        status: res.statusCode,
+      }).catch((err) => console.error('Admin audit log error:', err.message));
+    });
+  }
 
   next();
 }

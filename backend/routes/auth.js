@@ -10,6 +10,7 @@ import { mailEmailVerification, mailWelcome } from '../utils/email.js';
 import { lookupCountry } from '../utils/geoip.js';
 import { classifyTrafficSource, referrerDomainOf } from '../utils/trafficSource.js';
 import { COOKIE_OPTS, generateBaseUsername, createUniqueUsername, createToken } from '../utils/authTokens.js';
+import { effectiveAdminLevel, isOwnerUser } from '../utils/adminLevels.js';
 
 const router = express.Router();
 
@@ -295,6 +296,7 @@ router.get('/me', authMiddleware, async (req, res) => {
         username:      user.username,
         email:         user.email,
         role:          user.role,
+        ...(user.role === 'admin' || isOwnerUser(user) ? { adminLevel: effectiveAdminLevel(user), isOwner: isOwnerUser(user) } : {}),
         emailVerified: user.emailVerified,
         createdAt:     user.createdAt,
       },

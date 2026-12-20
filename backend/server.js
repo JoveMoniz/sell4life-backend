@@ -47,6 +47,7 @@ import passwordResetRoute from './routes/passwordReset.js';
 import messagesRoute from './routes/messages.js';
 import trackRoute from './routes/track.js';
 import adminAnalyticsRoute from './routes/adminAnalytics.js';
+import adminTeamRoute from './routes/adminTeam.js';
 import sitemapRoute from './routes/sitemap.js';
 import merchantFeedRoute from './routes/merchantFeed.js';
 import currencyRoute from './routes/currency.js';
@@ -309,6 +310,7 @@ app.use('/api/admin/config', adminConfigRoute);
 app.use('/api/admin/expenses', adminExpensesRoute);
 
 app.use('/api/admin/vendors', adminVendorsRoutes);
+app.use('/api/admin/team', adminTeamRoute);
 app.use('/api/reviews', reviewsRoute);
 app.use('/api/stores', storesRoute);
 app.use('/api/account', accountRoute);
