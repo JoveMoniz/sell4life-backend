@@ -21,9 +21,10 @@ import User from '../models/user.js';
 import Vendor from '../models/vendor.js';
 import AdminAudit from '../models/adminAudit.js';
 import AdminInvite from '../models/adminInvite.js';
+import StaffMatchReview from '../models/staffMatchReview.js';
 import {
   emailAliasRegex, validateLegalName, parseDateOfBirth, validatePhone,
-  buildStaffProfile, identityKey, safeDecrypt, sellerMatchesForStaff, phoneRegex, nameRegex, sameName,
+  buildStaffProfile, identityKey, safeDecrypt, sellerMatchesForStaff, phoneRegex, nameRegex, sameName, reasonsKey,
 } from '../utils/identityMatch.js';
 import { mailStaffInvite } from '../utils/email.js';
 import authMiddleware from '../middleware/authMiddleware.js';
@@ -169,6 +170,14 @@ router.get('/', async (req, res) => {
     let matchBy = new Map();
     try {
       matchBy = await sellerMatchesForStaff(users, { User, Vendor });
+      // Matches the owner already checked and accepted.
+      const reviews = await StaffMatchReview.find({ staffUser: { $in: users.map((u) => u._id) } }).populate('reviewedBy', 'email').lean();
+      for (const [sid, list] of matchBy) {
+        for (const m of list) {
+          const r = reviews.find((x) => String(x.staffUser) === sid && String(x.store) === String(m.storeId) && x.reasonsKey === reasonsKey(m.reasons));
+          if (r) m.reviewed = { at: r.reviewedAt, by: r.reviewedBy?.email || '' };
+        }
+      }
     } catch (e) {
       console.error('Team match check failed:', e.message);
     }
@@ -511,6 +520,50 @@ router.delete('/invites/:id', async (req, res) => {
     res.json({ success: true });
   } catch (err) {
     console.error('Admin team invite cancel error:', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+/* ------------------------------------------------------
+   MATCH REVIEWS (owner only)
+   POST   /:id/match-reviews           { storeId } — "Reviewed, OK"
+   DELETE /:id/match-reviews/:storeId  — show the warning again
+------------------------------------------------------ */
+router.post('/:id/match-reviews', async (req, res) => {
+  try {
+    if (!req.isOwner) return res.status(403).json({ error: 'Only the site owner can mark a match as reviewed.' });
+    const { id } = req.params;
+    const storeId = req.body?.storeId;
+    if (!mongoose.Types.ObjectId.isValid(id) || !mongoose.Types.ObjectId.isValid(storeId)) return res.status(400).json({ error: 'Invalid request' });
+    const staff = await User.findById(id).select('name email role +staffProfile.identityKey +staffProfile.phone +staffProfile.legalName').lean();
+    if (!staff || (staff.role !== 'admin' && !isOwnerUser(staff))) return res.status(404).json({ error: 'This person is not on the team' });
+    const matches = (await sellerMatchesForStaff([staff], { User, Vendor })).get(String(staff._id)) || [];
+    const m = matches.find((x) => String(x.storeId) === String(storeId));
+    if (!m) return res.status(404).json({ error: 'There is no match with this store any more.' });
+    await StaffMatchReview.updateOne(
+      { staffUser: staff._id, store: m.storeId },
+      { $set: { reasonsKey: reasonsKey(m.reasons), reviewedBy: req.user._id, reviewedAt: new Date() } },
+      { upsert: true }
+    );
+    req.auditDetail = `Reviewed and accepted: ${staff.email} also matches seller store "${m.storeName}" (${m.reasons.join(' and ')})`;
+    res.json({ success: true });
+  } catch (err) {
+    console.error('Admin team match review error:', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.delete('/:id/match-reviews/:storeId', async (req, res) => {
+  try {
+    if (!req.isOwner) return res.status(403).json({ error: 'Only the site owner can change a reviewed match.' });
+    const { id, storeId } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id) || !mongoose.Types.ObjectId.isValid(storeId)) return res.status(400).json({ error: 'Invalid request' });
+    const r = await StaffMatchReview.findOneAndDelete({ staffUser: id, store: storeId }).populate('staffUser', 'email').populate('store', 'storeName').lean();
+    if (!r) return res.status(404).json({ error: 'Not reviewed' });
+    req.auditDetail = `Undid review: ${r.staffUser?.email || 'staff'} / seller store "${r.store?.storeName || ''}" shows as a warning again`;
+    res.json({ success: true });
+  } catch (err) {
+    console.error('Admin team match unreview error:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
