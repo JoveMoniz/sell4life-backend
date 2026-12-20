@@ -76,7 +76,7 @@ router.get('/', async (req, res) => {
     // predictable regardless of account age; plain browsing stays newest-first.
     const vendorsQuery = Vendor.find(filter)
       .select('+identity.identityKey')
-      .populate('userId', 'email role phone addresses.phone')
+      .populate('userId', 'email role name phone addresses.phone')
       .skip(skip)
       .limit(limit);
     if (q) {

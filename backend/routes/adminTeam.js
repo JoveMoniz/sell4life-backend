@@ -23,7 +23,7 @@ import AdminAudit from '../models/adminAudit.js';
 import AdminInvite from '../models/adminInvite.js';
 import {
   emailAliasRegex, validateLegalName, parseDateOfBirth, validatePhone,
-  buildStaffProfile, identityKey, safeDecrypt, sellerMatchesForStaff, phoneRegex,
+  buildStaffProfile, identityKey, safeDecrypt, sellerMatchesForStaff, phoneRegex, nameRegex, sameName,
 } from '../utils/identityMatch.js';
 import { mailStaffInvite } from '../utils/email.js';
 import authMiddleware from '../middleware/authMiddleware.js';
@@ -111,13 +111,22 @@ async function sellerMatchesForDetails(details, exceptUserId) {
   });
   const key = identityKey(details.legalName, details.dateOfBirth);
   if (key) add(await storesWithOwners({ 'identity.identityKey': key, ...(exceptUserId && { userId: { $ne: exceptUserId } }) }), 'same legal name and date of birth');
+  const nrx = nameRegex(details.legalName);
+  if (nrx) {
+    const sellerIdsN = await Vendor.distinct('userId');
+    const users = (await User.find({ _id: { $in: sellerIdsN, ...(exceptUserId && { $ne: exceptUserId }) }, name: nrx }).select('_id name').lean())
+      .filter((u) => sameName(u.name, details.legalName));
+    if (users.length) add(await storesWithOwners({ userId: { $in: users.map((u) => u._id) } }), 'same name');
+  }
   const rx = phoneRegex(details.phone);
   if (rx) {
     const sellerIds = await Vendor.distinct('userId');
     const users = await User.find({ _id: { $in: sellerIds, ...(exceptUserId && { $ne: exceptUserId }) }, $or: [{ phone: rx }, { 'addresses.phone': rx }] }).select('_id').lean();
     if (users.length) add(await storesWithOwners({ userId: { $in: users.map((u) => u._id) } }), 'same phone number');
   }
-  return [...out.values()];
+  const list = [...out.values()];
+  list.forEach((m) => { if (m.reasons.includes('same legal name and date of birth')) m.reasons = m.reasons.filter((r) => r !== 'same name'); });
+  return list;
 }
 
 const matchLines = (matches) => matches.map((m) => `• Store "${m.storeName}" (account ${m.accountEmail || 'unknown'}): ${m.reasons.join(' and ')}`).join('\n');
@@ -250,13 +259,15 @@ router.post('/', async (req, res) => {
     if (!details.ok) return res.status(400).json({ error: details.error, code: 'STAFF_DETAILS' });
 
     // Same mailbox as a seller (e.g. a Gmail alias): the same person. Blocked.
+    // Same legal name + date of birth, same name, or same phone as a seller:
+    // probably the same person, but not certainly, so the admin confirms.
+    const byIdentity = await sellerMatchesForDetails(details.value, user._id);
     const byEmail = await sellerStoresForEmail(user.email, user._id);
     if (byEmail.length) {
-      return res.status(400).json({ error: inboxMatchMessage(user.email, byEmail), code: 'EMAIL_MATCH', matches: byEmail });
+      // Blocked. Still list the other matches so the admin sees everything.
+      const more = byIdentity.length ? `\n\nThe details you entered also match:\n${matchLines(byIdentity)}` : '';
+      return res.status(400).json({ error: inboxMatchMessage(user.email, byEmail) + more, code: 'EMAIL_MATCH', matches: byEmail, detailMatches: byIdentity });
     }
-    // Same legal name + date of birth, or same phone, as a seller: probably
-    // the same person, but not certainly, so the admin confirms.
-    const byIdentity = await sellerMatchesForDetails(details.value, user._id);
     if (byIdentity.length && confirmMatch !== true) {
       return res.status(409).json({
         code: 'IDENTITY_MATCH',
