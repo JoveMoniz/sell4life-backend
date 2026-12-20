@@ -14,8 +14,6 @@ import { prefixRegex } from '../utils/searchRegex.js';
 
 const router = express.Router();
 
-const ALLOWED_ROLES = ['user', 'admin'];
-
 /* ======================================================
    GET USERS (ADMIN)
 ====================================================== */
@@ -132,68 +130,10 @@ router.get('/', authMiddleware, adminMiddleware, async (req, res) => {
    UPDATE USER ROLE (ADMIN)
 ====================================================== */
 
-router.patch('/:id/role', authMiddleware, adminMiddleware, async (req, res) => {
-  try {
-    const { role } = req.body;
-
-    const normalizedRole = String(role || '').trim().toLowerCase();
-
-    if (!ALLOWED_ROLES.includes(normalizedRole)) {
-      return res.status(400).json({ error: 'Invalid role' });
-    }
-
-    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
-      return res.status(400).json({ error: 'Invalid user id' });
-    }
-
-    const targetUser = await User.findById(req.params.id);
-
-    if (!targetUser) {
-      return res.status(404).json({ error: 'User not found' });
-    }
-
-    if (targetUser.role === 'vendor' && normalizedRole === 'admin') {
-      return res.status(403).json({ error: 'Vendor accounts cannot become admin' });
-    }
-
-    if (targetUser.role === 'admin' && normalizedRole === 'vendor') {
-      return res.status(403).json({ error: 'Admin accounts cannot become vendor' });
-    }
-
-    const ownerId = process.env.OWNER_USER_ID;
-
-    if (ownerId && String(targetUser._id) === String(ownerId) && normalizedRole !== 'admin') {
-      return res.status(403).json({ error: 'Owner role cannot be changed' });
-    }
-
-    if (normalizedRole === 'admin' && !req.isOwner) {
-      return res.status(403).json({ error: 'Only the site owner can assign admin role' });
-    }
-
-    if (String(targetUser._id) === String(req.user._id) && normalizedRole !== 'admin') {
-      return res.status(400).json({ error: 'You cannot remove your own admin role' });
-    }
-
-    if (targetUser.role === 'admin' && normalizedRole !== 'admin') {
-      const adminCount = await User.countDocuments({ role: 'admin' });
-      if (adminCount <= 1) {
-        return res.status(400).json({ error: 'Cannot remove the last admin account' });
-      }
-    }
-
-    targetUser.role = normalizedRole;
-    await targetUser.save();
-
-    res.json({
-      success: true,
-      userId: targetUser._id,
-      role: targetUser.role,
-      requiresReauth: String(targetUser._id) === String(req.user._id),
-    });
-  } catch (err) {
-    console.error('ADMIN ROLE UPDATE ERROR:', err);
-    res.status(500).json({ error: 'Server error' });
-  }
+// Admin roles are managed on the Team page (routes/adminTeam.js), with
+// trust levels and owner-only rules. This old route only refuses.
+router.patch('/:id/role', authMiddleware, adminMiddleware, (req, res) => {
+  res.status(410).json({ error: 'Staff roles are now managed on the Team page.' });
 });
 
 /* ======================================================

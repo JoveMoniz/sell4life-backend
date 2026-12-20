@@ -80,6 +80,20 @@ const userSchema = new mongoose.Schema(
     },
 
     /* =================================
+       ADMIN TEAM (see utils/adminLevels.js)
+       Only meaningful when role is "admin". An admin with no
+       level saved (made before levels existed) counts as full.
+    ================================= */
+
+    adminLevel: {
+      type: String,
+      enum: ['support', 'operations', 'finance', 'full', null],
+      default: null,
+    },
+    adminAddedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    adminAddedAt: { type: Date, default: null },
+
+    /* =================================
        ACCOUNT STATUS
     ================================= */
 
