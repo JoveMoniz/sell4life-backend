@@ -154,6 +154,18 @@ const vendorSchema = new mongoose.Schema(
 
     taxInfoCompletedAt: { type: Date, default: null },
 
+    // Owner identity given when the store was opened (or from the tax form
+    // for older stores). Used only to spot staff who also sell under a
+    // second account (utils/identityMatch.js). Encrypted; identityKey is an
+    // HMAC of name + date of birth. Hidden unless selected explicitly.
+    identity: {
+      legalName:   { type: String, default: null, select: false },
+      dateOfBirth: { type: String, default: null, select: false },
+      identityKey: { type: String, default: null, select: false, index: true },
+      providedAt:  { type: Date, default: null },
+      source:      { type: String, default: null }, // 'signup' | 'tax-form'
+    },
+
     taxInfo: {
       legalName:    { type: String, default: null },
       dateOfBirth:  { type: String, default: null },

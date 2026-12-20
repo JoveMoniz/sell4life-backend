@@ -93,6 +93,19 @@ const userSchema = new mongoose.Schema(
     adminAddedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     adminAddedAt: { type: Date, default: null },
 
+    // Staff identity, used to spot a staff member who also sells under a
+    // second account (utils/identityMatch.js). Values are AES-256-GCM
+    // blobs; identityKey is an HMAC of name + date of birth. Hidden from
+    // every query unless selected with +staffProfile.<field>.
+    staffProfile: {
+      legalName:   { type: String, default: null, select: false },
+      dateOfBirth: { type: String, default: null, select: false },
+      phone:       { type: String, default: null, select: false },
+      identityKey: { type: String, default: null, select: false, index: true },
+      completedAt: { type: Date, default: null },
+      updatedBy:   { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null, select: false },
+    },
+
     /* =================================
        ACCOUNT STATUS
     ================================= */

@@ -42,6 +42,7 @@ import Conversation from '../models/conversation.js';
 
 import authMiddleware from '../middleware/authMiddleware.js';
 import { isOwnerUser } from '../utils/adminLevels.js';
+import { emailKey, validateLegalName, parseDateOfBirth, buildSellerIdentity, loadStaffForMatching } from '../utils/identityMatch.js';
 import { mailOrderShipped, mailOrderCancelled, mailCancelHeld, mailReturnStatusChange, sendMail } from '../utils/email.js';
 import stripe from '../config/stripe.js';
 
@@ -69,7 +70,7 @@ const router = express.Router();
 
 router.post('/create', authMiddleware, async (req, res) => {
   try {
-    const { storeName, storeSlug, country } = req.body;
+    const { storeName, storeSlug, country, legalName, dateOfBirth } = req.body;
 
     // Staff can't be sellers: one person, one role. A staff member who
     // wants to sell needs a separate account.
@@ -99,6 +100,32 @@ router.post('/create', authMiddleware, async (req, res) => {
           ? `We don't yet support payouts to ${countryCode}.`
           : 'Please select your business country.',
       });
+    }
+
+    // Who owns the store: legal name + date of birth. Asked up front (the
+    // tax form and Stripe need the same later) and used to spot staff who
+    // also sell under a second account. Stored encrypted.
+    const ln = validateLegalName(legalName);
+    if (!ln.ok) return res.status(400).json({ error: ln.error, field: 'legalName' });
+    const dob = parseDateOfBirth(dateOfBirth, { minAge: 18 });
+    if (!dob.ok) return res.status(400).json({ error: dob.error === 'You must be at least 18 years old.' ? 'You must be at least 18 to sell on Sell4Life.' : dob.error, field: 'dateOfBirth' });
+
+    // Same mailbox as a staff account (e.g. a Gmail alias): the same person.
+    const myKey = emailKey(req.user.email);
+    const staff = await loadStaffForMatching(User);
+    if (staff.some((s) => String(s._id) !== String(req.user._id) && emailKey(s.email) === myKey)) {
+      return res.status(403).json({
+        error: "This email is linked to a Sell4Life staff account. Staff can't open a store.",
+        code: 'STAFF_NO_STORE',
+      });
+    }
+
+    let identity = null;
+    try {
+      identity = buildSellerIdentity({ legalName: ln.value, dateOfBirth: dob.value }, 'signup');
+    } catch (e) {
+      // Never block a signup over server config; the tax form fills it later.
+      console.error('Seller identity not saved:', e.message);
     }
 
     // prevent duplicate vendor per user
@@ -179,11 +206,15 @@ router.post('/create', authMiddleware, async (req, res) => {
       ...(autoApprove && { approvedAt: new Date() }),
       ...(foundingSellerData && { foundingSeller: foundingSellerData }),
       registrationAttribution: buildRegistrationAttribution(req.body),
+      ...(identity && { identity }),
     });
+
+    const vendorOut = vendor.toObject();
+    delete vendorOut.identity;
 
     res.json({
       success: true,
-      vendor,
+      vendor: vendorOut,
       autoApproved: autoApprove,
       foundingSeller: isFoundingSeller,
     });
@@ -2345,6 +2376,20 @@ router.post('/tax-info', authMiddleware, requireVendor, async (req, res) => {
       },
       taxInfoCompletedAt: now,
     });
+
+    // Older stores opened before signup asked for it: take the owner's
+    // identity from the tax form (used only for staff/seller matching).
+    if (dateOfBirth) {
+      try {
+        const has = await Vendor.exists({ _id: req.vendor._id, 'identity.identityKey': { $ne: null } });
+        const d = parseDateOfBirth(dateOfBirth, { minAge: 0 });
+        if (!has && d.ok) {
+          await Vendor.updateOne({ _id: req.vendor._id }, { $set: { identity: buildSellerIdentity({ legalName: String(legalName).trim(), dateOfBirth: d.value }, 'tax-form') } });
+        }
+      } catch (e) {
+        console.error('Seller identity from tax form not saved:', e.message);
+      }
+    }
 
     res.json({ success: true });
   } catch (err) {
