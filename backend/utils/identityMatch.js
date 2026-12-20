@@ -198,7 +198,7 @@ export async function sellerMatchesForStaff(staff, { User, Vendor }) {
     if (!out.has(k)) out.set(k, []);
     const list = out.get(k);
     let m = list.find((x) => String(x.storeId) === String(v._id));
-    if (!m) { m = { storeId: v._id, storeName: v.storeName || '', status: v.status || '', reasons: [] }; list.push(m); }
+    if (!m) { m = { storeId: v._id, storeName: v.storeName || '', status: v.status || '', userId: v.userId, reasons: [] }; list.push(m); }
     if (!m.reasons.includes(reason)) m.reasons.push(reason);
   };
 
@@ -209,8 +209,8 @@ export async function sellerMatchesForStaff(staff, { User, Vendor }) {
     if (s.email) {
       const users = await User.find({ _id: { $in: sellerUserIds, $ne: s._id }, email: emailAliasRegex(s.email) }).select('_id').lean();
       if (users.length) {
-        const vs = await Vendor.find({ userId: { $in: users.map((u) => u._id) } }).select('storeName status').lean();
-        vs.forEach((v) => add(s._id, v, 'same email address'));
+        const vs = await Vendor.find({ userId: { $in: users.map((u) => u._id) } }).select('storeName status userId').lean();
+        vs.forEach((v) => add(s._id, v, 'same email inbox'));
       }
     }
     // same phone
@@ -219,7 +219,7 @@ export async function sellerMatchesForStaff(staff, { User, Vendor }) {
     if (rx) {
       const users = await User.find({ _id: { $in: sellerUserIds, $ne: s._id }, $or: [{ phone: rx }, { 'addresses.phone': rx }] }).select('_id').lean();
       if (users.length) {
-        const vs = await Vendor.find({ userId: { $in: users.map((u) => u._id) } }).select('storeName status').lean();
+        const vs = await Vendor.find({ userId: { $in: users.map((u) => u._id) } }).select('storeName status userId').lean();
         vs.forEach((v) => add(s._id, v, 'same phone number'));
       }
     }
@@ -235,6 +235,13 @@ export async function sellerMatchesForStaff(staff, { User, Vendor }) {
       staff.filter((s) => s.staffProfile?.identityKey === v.identity?.identityKey && String(s._id) !== String(v.userId))
         .forEach((s) => add(s._id, v, 'same legal name and date of birth'));
     }
+  }
+
+  // Name the account each matching store belongs to.
+  const ids = [...out.values()].flat().map((m) => m.userId).filter(Boolean);
+  if (ids.length) {
+    const emails = Object.fromEntries((await User.find({ _id: { $in: ids } }).select('email').lean()).map((u) => [String(u._id), u.email]));
+    for (const list of out.values()) for (const m of list) { m.accountEmail = emails[String(m.userId)] || ''; delete m.userId; }
   }
   return out;
 }
@@ -262,7 +269,7 @@ export function staffMatchesForVendors(vendors, staff) {
     for (const s of staffInfo) {
       if (s.id === uid) continue; // the account itself is staff: flagged by role
       const reasons = [];
-      if (u?.email && s.emailKey === emailKey(u.email)) reasons.push('same email address');
+      if (u?.email && s.emailKey === emailKey(u.email)) reasons.push('same email inbox');
       if (s.identityKey && v.identity?.identityKey === s.identityKey) reasons.push('same legal name and date of birth');
       if (s.phone && vPhones.includes(s.phone)) reasons.push('same phone number');
       if (reasons.length) found.push({ staffEmail: s.email, reasons });

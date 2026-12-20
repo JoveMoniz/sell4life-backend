@@ -23,7 +23,7 @@ import AdminAudit from '../models/adminAudit.js';
 import AdminInvite from '../models/adminInvite.js';
 import {
   emailAliasRegex, validateLegalName, parseDateOfBirth, validatePhone,
-  buildStaffProfile, identityKey, safeDecrypt, sellerMatchesForStaff,
+  buildStaffProfile, identityKey, safeDecrypt, sellerMatchesForStaff, phoneRegex,
 } from '../utils/identityMatch.js';
 import { mailStaffInvite } from '../utils/email.js';
 import authMiddleware from '../middleware/authMiddleware.js';
@@ -76,19 +76,51 @@ function readStaffDetails(body) {
   return { ok: true, value: { legalName: n.value, dateOfBirth: d.value, phone: p.value } };
 }
 
-/** Seller stores whose account email is the same mailbox (aliases included). */
-async function sellerStoresForEmail(email, exceptUserId) {
-  const users = await User.find({ email: emailAliasRegex(email), ...(exceptUserId && { _id: { $ne: exceptUserId } }) }).select('_id role').lean();
-  if (!users.length) return [];
-  return Vendor.find({ userId: { $in: users.map((u) => u._id) } }).select('storeName status').lean();
+/** Stores with their owner's account email: [{ storeName, status, accountEmail }]. */
+async function storesWithOwners(filter) {
+  const vs = await Vendor.find(filter).select('storeName status userId').populate('userId', 'email').lean();
+  return vs.map((v) => ({ storeName: v.storeName || '', status: v.status || '', accountEmail: v.userId?.email || '' }));
 }
 
-/** Seller stores with the same legal name + date of birth. */
-async function sellerStoresForIdentity(details) {
-  const key = identityKey(details.legalName, details.dateOfBirth);
-  if (!key) return [];
-  return Vendor.find({ 'identity.identityKey': key }).select('storeName status').lean();
+/** Seller stores whose account email goes to the same inbox (aliases included). */
+async function sellerStoresForEmail(email, exceptUserId) {
+  const users = await User.find({ email: emailAliasRegex(email), ...(exceptUserId && { _id: { $ne: exceptUserId } }) }).select('_id').lean();
+  if (!users.length) return [];
+  return storesWithOwners({ userId: { $in: users.map((u) => u._id) } });
 }
+
+/** Explains an inbox match exactly: which account, which store, and why. */
+function inboxMatchMessage(email, stores) {
+  const lines = stores.map((s) => s.accountEmail.toLowerCase() === email.toLowerCase()
+    ? `"${s.storeName}" is owned by this same account (${s.accountEmail}).`
+    : `${email} goes to the same inbox as ${s.accountEmail}, which owns seller store "${s.storeName}".`);
+  const alias = stores.some((s) => s.accountEmail.toLowerCase() !== email.toLowerCase());
+  return lines.join('\n') + (alias ? '\nEmail providers ignore anything after a "+" (and Gmail ignores dots), so these are one mailbox.' : '') + '\nSellers can\'t be staff.';
+}
+
+/**
+ * Warn-level matches for new staff details, per store:
+ * [{ storeName, status, accountEmail, reasons: ['same legal name and date of birth', 'same phone number'] }]
+ */
+async function sellerMatchesForDetails(details, exceptUserId) {
+  const out = new Map();
+  const add = (list, reason) => list.forEach((s) => {
+    const k = s.storeName + '|' + s.accountEmail;
+    if (!out.has(k)) out.set(k, { ...s, reasons: [] });
+    if (!out.get(k).reasons.includes(reason)) out.get(k).reasons.push(reason);
+  });
+  const key = identityKey(details.legalName, details.dateOfBirth);
+  if (key) add(await storesWithOwners({ 'identity.identityKey': key, ...(exceptUserId && { userId: { $ne: exceptUserId } }) }), 'same legal name and date of birth');
+  const rx = phoneRegex(details.phone);
+  if (rx) {
+    const sellerIds = await Vendor.distinct('userId');
+    const users = await User.find({ _id: { $in: sellerIds, ...(exceptUserId && { $ne: exceptUserId }) }, $or: [{ phone: rx }, { 'addresses.phone': rx }] }).select('_id').lean();
+    if (users.length) add(await storesWithOwners({ userId: { $in: users.map((u) => u._id) } }), 'same phone number');
+  }
+  return [...out.values()];
+}
+
+const matchLines = (matches) => matches.map((m) => `• Store "${m.storeName}" (account ${m.accountEmail || 'unknown'}): ${m.reasons.join(' and ')}`).join('\n');
 
 
 /* Only the owner may touch a "full" admin, or make someone "full". */
@@ -220,15 +252,16 @@ router.post('/', async (req, res) => {
     // Same mailbox as a seller (e.g. a Gmail alias): the same person. Blocked.
     const byEmail = await sellerStoresForEmail(user.email, user._id);
     if (byEmail.length) {
-      return res.status(400).json({ error: `This email is the same mailbox as the seller store "${byEmail[0].storeName}". Sellers can't be staff.` });
+      return res.status(400).json({ error: inboxMatchMessage(user.email, byEmail), code: 'EMAIL_MATCH', matches: byEmail });
     }
-    // Same legal name + date of birth as a seller: probably the same person,
-    // but two people can share both, so the admin confirms.
-    const byIdentity = await sellerStoresForIdentity(details.value);
+    // Same legal name + date of birth, or same phone, as a seller: probably
+    // the same person, but not certainly, so the admin confirms.
+    const byIdentity = await sellerMatchesForDetails(details.value, user._id);
     if (byIdentity.length && confirmMatch !== true) {
       return res.status(409).json({
         code: 'IDENTITY_MATCH',
-        error: `These details match the owner of seller store ${byIdentity.map((v) => `"${v.storeName}"`).join(', ')} (same legal name and date of birth). Staff can't be sellers. Add anyway only if you're sure it's a different person.`,
+        error: `These details match the owner of another seller account:\n${matchLines(byIdentity)}\nStaff can't be sellers. Add anyway only if you're sure it's a different person.`,
+        matches: byIdentity,
         stores: byIdentity.map((v) => v.storeName),
       });
     }
@@ -395,7 +428,7 @@ router.post('/invites', async (req, res) => {
     }
     const byEmail = await sellerStoresForEmail(email);
     if (byEmail.length) {
-      return res.status(400).json({ error: `This email is the same mailbox as the seller store "${byEmail[0].storeName}". Sellers can't be staff.` });
+      return res.status(400).json({ error: inboxMatchMessage(email, byEmail), code: 'EMAIL_MATCH', matches: byEmail });
     }
 
     // One live invitation per email: a new one replaces the old.
