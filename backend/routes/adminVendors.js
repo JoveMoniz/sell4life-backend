@@ -74,7 +74,7 @@ router.get('/', async (req, res) => {
     // Searching sorts alphabetically (by store name) so results are
     // predictable regardless of account age; plain browsing stays newest-first.
     const vendorsQuery = Vendor.find(filter)
-      .populate('userId', 'email')
+      .populate('userId', 'email role')
       .skip(skip)
       .limit(limit);
     if (q) {

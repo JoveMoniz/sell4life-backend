@@ -28,7 +28,7 @@ const router = express.Router();
 router.use(authMiddleware);
 router.use(adminMiddleware);
 
-const memberView = (u, lastActionAt) => ({
+const memberView = (u, lastActionAt, store) => ({
   id: u._id,
   name: u.name || '',
   username: u.username || '',
@@ -39,6 +39,9 @@ const memberView = (u, lastActionAt) => ({
   addedAt: u.adminAddedAt || null,
   addedBy: u.adminAddedBy ? { id: u.adminAddedBy._id || u.adminAddedBy, email: u.adminAddedBy.email || '' } : null,
   lastActionAt: lastActionAt || null,
+  // Staff can't be sellers. Set when this account also owns a store
+  // (left over from before the rule) so the Team page can flag it.
+  store: store ? { id: store._id, name: store.storeName || '', status: store.status || '' } : null,
 });
 
 /* Only the owner may touch a "full" admin, or make someone "full". */
@@ -69,9 +72,14 @@ router.get('/', async (req, res) => {
     ]);
     const lastBy = Object.fromEntries(last.map((l) => [String(l._id), l.at]));
 
+    const stores = await Vendor.find({ userId: { $in: users.map((u) => u._id) } })
+      .select('userId storeName status')
+      .lean();
+    const storeBy = Object.fromEntries(stores.map((v) => [String(v.userId), v]));
+
     const order = { full: 0, finance: 1, operations: 2, support: 3 };
     const members = users
-      .map((u) => memberView(u, lastBy[String(u._id)]))
+      .map((u) => memberView(u, lastBy[String(u._id)], storeBy[String(u._id)]))
       .sort((a, b) => (b.isOwner - a.isOwner) || (order[a.level] - order[b.level]) || a.email.localeCompare(b.email));
 
     res.json({

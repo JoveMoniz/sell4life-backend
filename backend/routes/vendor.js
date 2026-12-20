@@ -41,6 +41,7 @@ import Payout from '../models/payout.js';
 import Conversation from '../models/conversation.js';
 
 import authMiddleware from '../middleware/authMiddleware.js';
+import { isOwnerUser } from '../utils/adminLevels.js';
 import { mailOrderShipped, mailOrderCancelled, mailCancelHeld, mailReturnStatusChange, sendMail } from '../utils/email.js';
 import stripe from '../config/stripe.js';
 
@@ -69,6 +70,15 @@ const router = express.Router();
 router.post('/create', authMiddleware, async (req, res) => {
   try {
     const { storeName, storeSlug, country } = req.body;
+
+    // Staff can't be sellers: one person, one role. A staff member who
+    // wants to sell needs a separate account.
+    if (req.user.role === 'admin' || isOwnerUser(req.user)) {
+      return res.status(403).json({
+        error: "Staff accounts can't open a store. Please use a separate account to sell.",
+        code: 'STAFF_NO_STORE',
+      });
+    }
 
     // Email verification is now enforced globally in authMiddleware —
     // no per-route check needed here.
