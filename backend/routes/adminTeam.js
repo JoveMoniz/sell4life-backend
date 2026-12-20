@@ -26,7 +26,8 @@ import {
   emailAliasRegex, validateLegalName, parseDateOfBirth, validatePhone,
   buildStaffProfile, identityKey, safeDecrypt, sellerMatchesForStaff, phoneRegex, nameRegex, sameName, reasonsKey,
 } from '../utils/identityMatch.js';
-import { mailStaffInvite } from '../utils/email.js';
+import { mailStaffInvite, mailEmailVerification } from '../utils/email.js';
+import EmailVerification from '../models/emailVerification.js';
 import authMiddleware from '../middleware/authMiddleware.js';
 import adminMiddleware from '../middleware/adminMiddleware.js';
 import { ADMIN_LEVELS, LEVEL_LABELS, effectiveAdminLevel, isOwnerUser } from '../utils/adminLevels.js';
@@ -215,12 +216,13 @@ router.get('/search', async (req, res) => {
     res.json({
       users: users.map((u) => {
         let reason = '';
+        let reasonCode = '';
         if (u.role === 'admin' || isOwnerUser(u)) reason = 'Already on the team';
         else if (u.role === 'vendor' || sellerIds.has(String(u._id))) reason = 'Seller account: sellers can\'t be staff';
         else if (u.banned) reason = 'Banned';
         else if (u.active === false) reason = 'Inactive account';
-        else if (!u.emailVerified) reason = 'Email not verified';
-        return { id: u._id, name: u.name || '', username: u.username || '', email: u.email || '', canAdd: !reason, reason };
+        else if (!u.emailVerified) { reason = 'Email not verified'; reasonCode = 'UNVERIFIED'; }
+        return { id: u._id, name: u.name || '', username: u.username || '', email: u.email || '', canAdd: !reason, reason, reasonCode };
       }),
     });
   } catch (err) {
@@ -564,6 +566,38 @@ router.delete('/:id/match-reviews/:storeId', async (req, res) => {
     res.json({ success: true });
   } catch (err) {
     console.error('Admin team match unreview error:', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+/* ------------------------------------------------------
+   POST /search/:id/send-verification
+   Sends the normal "verify your email" email to an account
+   that hasn't verified yet, so it can then be added to the
+   team. At most once every 5 minutes per account.
+------------------------------------------------------ */
+router.post('/search/:id/send-verification', async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) return res.status(400).json({ error: 'Invalid user' });
+    const user = await User.findById(id).select('name email emailVerified banned active').lean();
+    if (!user) return res.status(404).json({ error: 'User not found' });
+    if (user.emailVerified) return res.json({ success: true, alreadyVerified: true });
+    if (user.banned || user.active === false) return res.status(400).json({ error: 'This account is banned or inactive' });
+
+    // Tokens last 24h from sending, so one expiring after now + 23h55m was sent in the last 5 minutes.
+    const recent = await EmailVerification.findOne({ userId: user._id, expiresAt: { $gt: new Date(Date.now() + 24 * 3600e3 - 5 * 60e3) } }).lean();
+    if (recent) return res.status(429).json({ error: 'A verification email was sent in the last 5 minutes. Ask them to check their inbox and spam folder.' });
+
+    await EmailVerification.deleteMany({ userId: user._id });
+    const verifyToken = crypto.randomBytes(32).toString('hex');
+    await EmailVerification.create({ userId: user._id, token: verifyToken, expiresAt: new Date(Date.now() + 24 * 3600e3) });
+    const verifyUrl = `${FRONTEND()}/account/verify-email.html?token=${verifyToken}`;
+    const r = await mailEmailVerification({ to: user.email, name: user.name, verifyUrl });
+    req.auditDetail = `Sent a verification email to ${user.email}`;
+    res.json({ success: true, emailSent: !!r?.ok });
+  } catch (err) {
+    console.error('Admin team send verification error:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
