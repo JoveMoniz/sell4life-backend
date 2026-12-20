@@ -191,6 +191,9 @@ router.get('/', authMiddleware, adminMiddleware, async (req, res) => {
         ['refunded', 'partially_refunded', 'refund_scheduled'].includes(o.paymentStatus)
         || (o.items || []).some((i) => (i.goodwillRefund && i.refundStatus === 'scheduled') || isItemRefundScheduled(i))
       );
+    } else if (status === 'Returned') {
+      // Fully and partly returned orders together.
+      orders = orders.filter((o) => o.status === 'Returned' || o.status === 'Partially Returned');
     } else if (status && status !== 'all') {
       orders = orders.filter((o) => o.status === status);
     }
