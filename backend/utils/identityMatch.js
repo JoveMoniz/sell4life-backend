@@ -263,6 +263,11 @@ export async function sellerMatchesForStaff(staff, { User, Vendor }) {
     }
   }
 
+  // Name + date of birth already says "same name".
+  for (const list of out.values()) for (const m of list) {
+    if (m.reasons.includes('same legal name and date of birth')) m.reasons = m.reasons.filter((r) => r !== 'same name');
+  }
+
   // Name the account each matching store belongs to.
   const ids = [...out.values()].flat().map((m) => m.userId).filter(Boolean);
   if (ids.length) {
@@ -277,6 +282,9 @@ export async function sellerMatchesForStaff(staff, { User, Vendor }) {
  * and identity.identityKey selected), the staff members each looks like.
  * Returns Map(vendorId → [{ staffEmail, reasons }]).
  */
+/** Order-independent key for a reasons list, used to remember reviews. */
+export const reasonsKey = (reasons) => [...(reasons || [])].sort().join('|');
+
 export function staffMatchesForVendors(vendors, staff) {
   const out = new Map();
   const staffInfo = staff.map((s) => ({
@@ -300,7 +308,7 @@ export function staffMatchesForVendors(vendors, staff) {
       if (s.identityKey && v.identity?.identityKey === s.identityKey) reasons.push('same legal name and date of birth');
       if (s.phone && vPhones.includes(s.phone)) reasons.push('same phone number');
       if (s.legalName && u?.name && sameName(u.name, s.legalName) && !reasons.includes('same legal name and date of birth')) reasons.push('same name');
-      if (reasons.length) found.push({ staffEmail: s.email, reasons });
+      if (reasons.length) found.push({ staffId: s.id, staffEmail: s.email, reasons });
     }
     if (found.length) out.set(String(v._id), found);
   }

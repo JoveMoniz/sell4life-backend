@@ -24,7 +24,8 @@ import authMiddleware from '../middleware/authMiddleware.js';
 import adminMiddleware from '../middleware/adminMiddleware.js';
 import stripe from '../config/stripe.js';
 import { prefixRegex } from '../utils/searchRegex.js';
-import { loadStaffForMatching, staffMatchesForVendors } from '../utils/identityMatch.js';
+import { loadStaffForMatching, staffMatchesForVendors, reasonsKey } from '../utils/identityMatch.js';
+import StaffMatchReview from '../models/staffMatchReview.js';
 
 const router = express.Router();
 
@@ -90,6 +91,14 @@ router.get('/', async (req, res) => {
     let staffMatchBy = new Map();
     try {
       staffMatchBy = staffMatchesForVendors(vendorsRaw, await loadStaffForMatching(User));
+      // Leave out matches the owner already checked and accepted.
+      if (staffMatchBy.size) {
+        const reviews = await StaffMatchReview.find({ store: { $in: [...staffMatchBy.keys()] } }).lean();
+        for (const [vid, list] of staffMatchBy) {
+          const left = list.filter((m) => !reviews.some((r) => String(r.store) === vid && String(r.staffUser) === m.staffId && r.reasonsKey === reasonsKey(m.reasons)));
+          if (left.length) staffMatchBy.set(vid, left.map(({ staffId, ...rest }) => rest)); else staffMatchBy.delete(vid);
+        }
+      }
     } catch (e) {
       console.error('Vendor staff-match check failed:', e.message);
     }
