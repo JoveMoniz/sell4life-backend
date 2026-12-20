@@ -73,6 +73,19 @@ export function nameParts(name) {
   return { first: tokens[0], last: tokens[tokens.length - 1] };
 }
 
+/** Same first + last name, any middle names: "Jovelino Moniz" ~ "Jovelino Vaz Moniz". */
+export function sameName(a, b) {
+  const x = nameParts(a), y = nameParts(b);
+  return !!(x && y && x.first === y.first && x.last === y.last && x.first !== x.last);
+}
+
+/** Loose regex to pre-filter stored names by first + last word (checked again with sameName). */
+export function nameRegex(name) {
+  const p = nameParts(name);
+  if (!p || p.first === p.last) return null;
+  return new RegExp(`^\\s*${escapeRx(p.first)}\\b[\\s\\S]*\\b${escapeRx(p.last)}\\s*$`, 'i');
+}
+
 /**
  * Validates a YYYY-MM-DD date of birth. Returns { ok, value } or { ok:false, error }.
  * minAge defaults to 18.
@@ -181,7 +194,7 @@ export async function loadStaffForMatching(User) {
   const or = [{ role: 'admin' }];
   if (ownerId && /^[a-f0-9]{24}$/i.test(ownerId)) or.push({ _id: ownerId });
   return User.find({ $or: or })
-    .select('name email role +staffProfile.identityKey +staffProfile.phone')
+    .select('name email role +staffProfile.identityKey +staffProfile.phone +staffProfile.legalName')
     .lean();
 }
 
@@ -225,6 +238,19 @@ export async function sellerMatchesForStaff(staff, { User, Vendor }) {
     }
   }
 
+  // same name (legal name vs a seller account's name) — warn only
+  for (const s of staff) {
+    const legal = safeDecrypt(s.staffProfile?.legalName);
+    const rx = legal ? nameRegex(legal) : null;
+    if (!rx) continue;
+    const users = (await User.find({ _id: { $in: sellerUserIds, $ne: s._id }, name: rx }).select('_id name').lean())
+      .filter((u) => sameName(u.name, legal));
+    if (users.length) {
+      const vs = await Vendor.find({ userId: { $in: users.map((u) => u._id) } }).select('storeName status userId').lean();
+      vs.forEach((v) => add(s._id, v, 'same name'));
+    }
+  }
+
   // same legal name + date of birth
   const keys = staff.map((s) => s.staffProfile?.identityKey).filter(Boolean);
   if (keys.length) {
@@ -259,6 +285,7 @@ export function staffMatchesForVendors(vendors, staff) {
     emailKey: emailKey(s.email),
     identityKey: s.staffProfile?.identityKey || null,
     phone: phoneDigits(safeDecrypt(s.staffProfile?.phone)).slice(-9),
+    legalName: safeDecrypt(s.staffProfile?.legalName),
   }));
   for (const v of vendors) {
     const u = v.userId && typeof v.userId === 'object' ? v.userId : null;
@@ -272,6 +299,7 @@ export function staffMatchesForVendors(vendors, staff) {
       if (u?.email && s.emailKey === emailKey(u.email)) reasons.push('same email inbox');
       if (s.identityKey && v.identity?.identityKey === s.identityKey) reasons.push('same legal name and date of birth');
       if (s.phone && vPhones.includes(s.phone)) reasons.push('same phone number');
+      if (s.legalName && u?.name && sameName(u.name, s.legalName) && !reasons.includes('same legal name and date of birth')) reasons.push('same name');
       if (reasons.length) found.push({ staffEmail: s.email, reasons });
     }
     if (found.length) out.set(String(v._id), found);
