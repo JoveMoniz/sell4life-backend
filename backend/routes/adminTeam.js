@@ -358,7 +358,7 @@ router.patch('/:id/profile', async (req, res) => {
   try {
     const { id } = req.params;
     if (!mongoose.Types.ObjectId.isValid(id)) return res.status(400).json({ error: 'Invalid user' });
-    const user = await User.findById(id).select('email role adminLevel');
+    const user = await User.findById(id).select('email role adminLevel +staffProfile.dateOfBirth');
     if (!user || (user.role !== 'admin' && !isOwnerUser(user))) return res.status(404).json({ error: 'This person is not on the team' });
     const self = String(id) === String(req.user._id);
     if (!self) {
@@ -366,7 +366,13 @@ router.patch('/:id/profile', async (req, res) => {
       const ownerErr = ownerOnlyError(req, effectiveAdminLevel(user), null);
       if (ownerErr) return res.status(403).json({ error: ownerErr });
     }
-    const details = readStaffDetails(req.body);
+    // The date of birth is never shown again, so an empty field means
+    // "keep the one on file".
+    const body = { ...req.body };
+    if (!String(body.dateOfBirth || '').trim() && user.staffProfile?.dateOfBirth) {
+      body.dateOfBirth = safeDecrypt(user.staffProfile.dateOfBirth);
+    }
+    const details = readStaffDetails(body);
     if (!details.ok) return res.status(400).json({ error: details.error, code: 'STAFF_DETAILS' });
 
     await User.updateOne({ _id: user._id }, { $set: { staffProfile: buildStaffProfile(details.value, req.user._id) } });
