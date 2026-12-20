@@ -15,6 +15,12 @@ const adminAuditSchema = new mongoose.Schema(
     method: { type: String, required: true },
     path: { type: String, required: true },
     status: { type: Number },
+    // What was acted on, e.g. "Order S4L-1A2B3C · Blue mug" or "Seller Bigstore"
+    target: { type: String, default: '' },
+    // A ready-made sentence from the route, e.g. "Changed a@b.com from Full admin to Support"
+    detail: { type: String, default: '' },
+    // Safe request fields: level, status, reason, amount, quantity…
+    fields: { type: mongoose.Schema.Types.Mixed, default: undefined },
     createdAt: { type: Date, default: Date.now },
   },
   { versionKey: false }

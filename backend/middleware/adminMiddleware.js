@@ -2,11 +2,13 @@
    ADMIN AUTHORIZATION MIDDLEWARE
    Ensures the user is authenticated, is an admin, and has
    the trust level this endpoint needs (utils/adminLevels.js).
-   Every successful admin change is written to the activity log.
+   Every successful admin change is written to the activity log, with
+   what it acted on (utils/adminAuditDetail.js).
 ====================================================== */
 
 import { effectiveAdminLevel, isOwnerUser, levelRank, requiredLevelFor, normalizeApiPath, LEVEL_LABELS } from '../utils/adminLevels.js';
 import AdminAudit from '../models/adminAudit.js';
+import { buildAuditDetail } from '../utils/adminAuditDetail.js';
 
 export default function adminMiddleware(req, res, next) {
   /* authMiddleware must run before this */
@@ -43,16 +45,23 @@ export default function adminMiddleware(req, res, next) {
   /* ACTIVITY LOG — successful changes only */
   if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS' && !req._s4lAuditHooked) {
     req._s4lAuditHooked = true;
-    res.on('finish', () => {
+    res.on('finish', async () => {
       if (res.statusCode >= 400) return;
-      AdminAudit.create({
-        user: req.user._id,
-        email: req.user.email || '',
-        level,
-        method: req.method,
-        path: normalizeApiPath(req.originalUrl).slice(0, 300),
-        status: res.statusCode,
-      }).catch((err) => console.error('Admin audit log error:', err.message));
+      try {
+        const path = normalizeApiPath(req.originalUrl).slice(0, 300);
+        const extra = await buildAuditDetail(req, path);
+        await AdminAudit.create({
+          user: req.user._id,
+          email: req.user.email || '',
+          level,
+          method: req.method,
+          path,
+          status: res.statusCode,
+          ...extra,
+        });
+      } catch (err) {
+        console.error('Admin audit log error:', err.message);
+      }
     });
   }
 
