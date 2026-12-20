@@ -518,3 +518,56 @@ export function mailStaffInvite({ to, inviterName, levelLabel, inviteUrl, expire
     </div>`,
   });
 }
+
+const acctMailWrap = (title, body, footer) => `<div style="font-family:sans-serif;font-size:13px;max-width:560px;margin:0 auto;color:#111827">
+      ${logoHeader}
+      <p style="font-size:15px;font-weight:700;color:#0b6b6a;margin:0 0 8px">${title}</p>
+      ${body}
+      <hr style="border:none;border-top:1px solid #e5e7eb;margin:20px 0">
+      <p style="font-size:11px;color:#9ca3af">${footer}</p>
+    </div>`;
+const acctBtn = (href, label, bg = '#0b6b6a') => `<p style="margin:0 0 20px"><a href="${href}" style="display:inline-block;background:${bg};color:#fff;padding:12px 24px;border-radius:8px;text-decoration:none;font-size:14px;font-weight:600">${label}</a></p>`;
+
+/** Sent to the NEW address: the change only happens when this is clicked. */
+export function mailConfirmEmailChange({ to, name, confirmUrl, oldEmail, expiresHours = 24 }) {
+  return sendMail({
+    to,
+    subject: 'Confirm your new Sell4Life email',
+    html: acctMailWrap('Confirm your new email address',
+      `<p style="margin:0 0 16px;color:#374151">Hi ${escMail(titleCase(name) || 'there')},<br><br>You asked to change the email on your Sell4Life account from <strong>${escMail(oldEmail)}</strong> to this address. Click the button to confirm. Until you do, nothing changes.</p>
+      ${acctBtn(confirmUrl, 'Confirm new email')}
+      <p style="color:#6b7280;font-size:12px">If you didn't ask for this, ignore this email.</p>`,
+      `Sell4Life · This link expires in ${expiresHours} hours.`),
+  });
+}
+
+/** Sent to the OLD address when a change is requested, and again when it happens. */
+export function mailEmailChangeAlert({ to, name, newEmail, undoUrl, stage = 'requested' }) {
+  const changed = stage === 'changed';
+  return sendMail({
+    to,
+    subject: changed ? 'Your Sell4Life email was changed' : 'Someone asked to change your Sell4Life email',
+    html: acctMailWrap(changed ? 'Your email was changed' : 'Email change requested',
+      `<p style="margin:0 0 16px;color:#374151">Hi ${escMail(titleCase(name) || 'there')},<br><br>${changed
+        ? `The email on your Sell4Life account was changed to <strong>${escMail(newEmail)}</strong>. You'll no longer get account emails at this address.`
+        : `Someone signed in to your Sell4Life account asked to change its email to <strong>${escMail(newEmail)}</strong>. It changes only if that address confirms.`}</p>
+      <p style="margin:0 0 16px;color:#374151"><strong>Was this you?</strong> Then you don't need to do anything.</p>
+      <p style="margin:0 0 12px;color:#374151"><strong>Not you?</strong> Click below. We'll keep (or put back) this email, sign out every device and let you choose a new password.</p>
+      ${acctBtn(undoUrl, "This wasn't me: secure my account", '#b91c1c')}`,
+      'Sell4Life · This link works for 7 days.'),
+  });
+}
+
+/** Sent to the account email after the password is changed in Account Settings. */
+export function mailPasswordChanged({ to, name, resetUrl }) {
+  return sendMail({
+    to,
+    subject: 'Your Sell4Life password was changed',
+    html: acctMailWrap('Your password was changed',
+      `<p style="margin:0 0 16px;color:#374151">Hi ${escMail(titleCase(name) || 'there')},<br><br>The password for your Sell4Life account was just changed, and every other device was signed out.</p>
+      <p style="margin:0 0 12px;color:#374151"><strong>Not you?</strong> Reset your password now. That signs out whoever changed it.</p>
+      ${acctBtn(resetUrl, 'Reset my password', '#b91c1c')}
+      <p style="color:#6b7280;font-size:12px">If it was you, you can ignore this email.</p>`,
+      'Sell4Life · Account security notice'),
+  });
+}

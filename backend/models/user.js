@@ -201,6 +201,21 @@ const userSchema = new mongoose.Schema(
 
     passwordChangedAt: Date,
 
+    // Email change waiting for the new address to click its link.
+    pendingEmail: {
+      email: String,
+      tokenHash: { type: String, select: false, index: true, sparse: true },
+      expiresAt: Date,
+      requestedAt: Date,
+    },
+
+    // "This wasn't me" links mailed to the old address (valid 7 days).
+    emailUndo: {
+      oldEmail: String,
+      tokenHashes: { type: [String], select: false, index: true },
+      expiresAt: Date,
+    },
+
     /* =================================
        ANALYTICS (USER SIDE)
     ================================= */

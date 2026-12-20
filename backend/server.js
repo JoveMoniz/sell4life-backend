@@ -211,6 +211,8 @@ app.post('/api/auth/forgot-password', authLimiter);
 app.post('/api/auth/reset-password', authLimiter);
 app.post('/api/auth/resend-verification', authLimiter);
 app.use('/api/staff-invite', authLimiter);
+app.post('/api/account/confirm-email', authLimiter);
+app.post('/api/account/undo-email-change', authLimiter);
 app.use('/api/contact', contactLimiter);
 
 // ======================================================

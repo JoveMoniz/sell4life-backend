@@ -82,6 +82,7 @@ router.post('/reset-password', async (req, res) => {
     const bcrypt      = (await import('bcryptjs')).default;
     user.password     = await bcrypt.hash(password, 10);
     user.passwordSet  = true; // claims a guest-checkout account, if that's what this was
+    user.passwordChangedAt = new Date(); // signs out every other device
     await user.save();
 
     // Invalidate all reset tokens for this email
