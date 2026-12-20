@@ -63,6 +63,12 @@ export function createToken(user) {
   );
 }
 
+/** True when the token was issued before the password was last changed. */
+export function sessionRevoked(decoded, user) {
+  if (!user?.passwordChangedAt || !decoded?.iat) return false;
+  return decoded.iat < Math.floor(new Date(user.passwordChangedAt).getTime() / 1000);
+}
+
 export function verifyToken(token) {
   return jwt.verify(token, JWT_SECRET);
 }

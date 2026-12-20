@@ -1,6 +1,7 @@
 import jwt from 'jsonwebtoken';
 import User from '../models/user.js';
 import { mustVerifyEmail } from '../utils/emailVerification.js';
+import { sessionRevoked } from '../utils/authTokens.js';
 
 // Stays reachable for a logged-in-but-unverified user so they aren't
 // locked out of checking their own status, resending the email, or
@@ -45,7 +46,7 @@ export default async function authMiddleware(req, res, next) {
     ====================================================== */
 
     const user = await User.findById(decoded.id).select(
-      '_id name username email role adminLevel active banned emailVerified guestOrigin createdAt'
+      '_id name username email role adminLevel active banned emailVerified guestOrigin createdAt passwordChangedAt'
     );
 
     if (!user) {
@@ -58,6 +59,12 @@ export default async function authMiddleware(req, res, next) {
 
     if (!user.active) {
       return res.status(403).json({ error: 'Account inactive' });
+    }
+
+    // Signed in before the password was last changed or reset: that
+    // session is no longer valid (signs out a lost or stolen device).
+    if (sessionRevoked(decoded, user)) {
+      return res.status(401).json({ error: 'Session expired. Please sign in again.', code: 'SESSION_REVOKED' });
     }
 
     if (user.banned) {
