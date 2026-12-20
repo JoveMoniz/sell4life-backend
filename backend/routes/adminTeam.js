@@ -35,7 +35,7 @@ const router = express.Router();
 router.use(authMiddleware);
 router.use(adminMiddleware);
 
-const memberView = (u, lastActionAt, store, matches) => ({
+const memberView = (u, lastActionAt, store, matches, showDob = false) => ({
   id: u._id,
   name: u.name || '',
   username: u.username || '',
@@ -50,11 +50,13 @@ const memberView = (u, lastActionAt, store, matches) => ({
   // (left over from before the rule) so the Team page can flag it.
   store: store ? { id: store._id, name: store.storeName || '', status: store.status || '' } : null,
   // Staff details (legal name, date of birth, phone). Shown only on the
-  // Team page, which needs Full access. Date of birth is never sent back.
+  // Team page, which needs Full access. Date of birth goes to the owner only.
   profile: {
     complete: !!u.staffProfile?.completedAt,
     legalName: safeDecrypt(u.staffProfile?.legalName),
     phone: safeDecrypt(u.staffProfile?.phone),
+    // Only the owner sees dates of birth (to catch typos that would break matching).
+    ...(showDob && { dateOfBirth: safeDecrypt(u.staffProfile?.dateOfBirth) || null }),
     completedAt: u.staffProfile?.completedAt || null,
   },
   // Seller stores under OTHER accounts that look like the same person.
@@ -150,7 +152,7 @@ router.get('/', async (req, res) => {
     const or = [{ role: 'admin' }];
     if (ownerId && mongoose.Types.ObjectId.isValid(ownerId)) or.push({ _id: ownerId });
     const users = await User.find({ $or: or })
-      .select('name username email role adminLevel adminAddedBy adminAddedAt createdAt staffProfile.completedAt +staffProfile.legalName +staffProfile.phone +staffProfile.identityKey')
+      .select('name username email role adminLevel adminAddedBy adminAddedAt createdAt staffProfile.completedAt +staffProfile.legalName +staffProfile.phone +staffProfile.identityKey' + (req.isOwner ? ' +staffProfile.dateOfBirth' : ''))
       .populate('adminAddedBy', 'email')
       .lean();
 
@@ -173,7 +175,7 @@ router.get('/', async (req, res) => {
 
     const order = { full: 0, finance: 1, operations: 2, support: 3 };
     const members = users
-      .map((u) => memberView(u, lastBy[String(u._id)], storeBy[String(u._id)], matchBy.get(String(u._id))))
+      .map((u) => memberView(u, lastBy[String(u._id)], storeBy[String(u._id)], matchBy.get(String(u._id)), !!req.isOwner))
       .sort((a, b) => (b.isOwner - a.isOwner) || (order[a.level] - order[b.level]) || a.email.localeCompare(b.email));
 
     res.json({
