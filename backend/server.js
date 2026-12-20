@@ -48,6 +48,7 @@ import messagesRoute from './routes/messages.js';
 import trackRoute from './routes/track.js';
 import adminAnalyticsRoute from './routes/adminAnalytics.js';
 import adminTeamRoute from './routes/adminTeam.js';
+import staffInviteRoute from './routes/staffInvite.js';
 import sitemapRoute from './routes/sitemap.js';
 import merchantFeedRoute from './routes/merchantFeed.js';
 import currencyRoute from './routes/currency.js';
@@ -209,6 +210,7 @@ app.post('/api/auth/register', authLimiter);
 app.post('/api/auth/forgot-password', authLimiter);
 app.post('/api/auth/reset-password', authLimiter);
 app.post('/api/auth/resend-verification', authLimiter);
+app.use('/api/staff-invite', authLimiter);
 app.use('/api/contact', contactLimiter);
 
 // ======================================================
@@ -312,6 +314,7 @@ app.use('/api/admin/expenses', adminExpensesRoute);
 
 app.use('/api/admin/vendors', adminVendorsRoutes);
 app.use('/api/admin/team', adminTeamRoute);
+app.use('/api/staff-invite', staffInviteRoute);
 app.use('/api/reviews', reviewsRoute);
 app.use('/api/stores', storesRoute);
 app.use('/api/account', accountRoute);

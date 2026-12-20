@@ -496,3 +496,25 @@ export async function mailSellerInvite({ to, name }) {
     html: renderMarketingEmail(tpl, { name, ctaColor: '#f28c28' }),
   });
 }
+
+const escMail = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+/** Invitation to join the Sell4Life admin team. */
+export function mailStaffInvite({ to, inviterName, levelLabel, inviteUrl, expiresHours = 48 }) {
+  return sendMail({
+    to,
+    subject: 'You\'ve been invited to the Sell4Life team',
+    html: `<div style="font-family:sans-serif;font-size:13px;max-width:560px;margin:0 auto;color:#111827">
+      ${logoHeader}
+      <p style="font-size:15px;font-weight:700;color:#0b6b6a;margin:0 0 8px">Join the Sell4Life team</p>
+      <p style="margin:0 0 16px;color:#374151">Hi,<br><br>${escMail(inviterName || 'The Sell4Life team')} has invited you to join the Sell4Life admin team with <strong>${escMail(levelLabel)}</strong> access.</p>
+      <p style="margin:0 0 16px;color:#374151">Click the button to set up your staff account. You'll choose a password and confirm a few details. This link works once and expires in <strong>${expiresHours} hours</strong>.</p>
+      <p style="margin:0 0 20px">
+        <a href="${inviteUrl}" style="display:inline-block;background:#0b6b6a;color:#fff;padding:12px 24px;border-radius:8px;text-decoration:none;font-size:14px;font-weight:600">Set up my staff account</a>
+      </p>
+      <p style="color:#6b7280;font-size:12px">This is a staff account only. Staff can't open a store or sell on Sell4Life. If you weren't expecting this, you can ignore this email.</p>
+      <hr style="border:none;border-top:1px solid #e5e7eb;margin:20px 0">
+      <p style="font-size:11px;color:#9ca3af">Sell4Life · This link expires in ${expiresHours} hours.</p>
+    </div>`,
+  });
+}

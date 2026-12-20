@@ -24,6 +24,7 @@ import authMiddleware from '../middleware/authMiddleware.js';
 import adminMiddleware from '../middleware/adminMiddleware.js';
 import stripe from '../config/stripe.js';
 import { prefixRegex } from '../utils/searchRegex.js';
+import { loadStaffForMatching, staffMatchesForVendors } from '../utils/identityMatch.js';
 
 const router = express.Router();
 
@@ -74,7 +75,8 @@ router.get('/', async (req, res) => {
     // Searching sorts alphabetically (by store name) so results are
     // predictable regardless of account age; plain browsing stays newest-first.
     const vendorsQuery = Vendor.find(filter)
-      .populate('userId', 'email role')
+      .select('+identity.identityKey')
+      .populate('userId', 'email role phone addresses.phone')
       .skip(skip)
       .limit(limit);
     if (q) {
@@ -83,6 +85,14 @@ router.get('/', async (req, res) => {
       vendorsQuery.sort({ createdAt: -1 });
     }
     const vendorsRaw = await vendorsQuery;
+
+    // Stores that look like they belong to a staff member's second account.
+    let staffMatchBy = new Map();
+    try {
+      staffMatchBy = staffMatchesForVendors(vendorsRaw, await loadStaffForMatching(User));
+    } catch (e) {
+      console.error('Vendor staff-match check failed:', e.message);
+    }
 
     /* ===============================
        ADD STATS (ORDERS / REVENUE)
@@ -98,6 +108,11 @@ router.get('/', async (req, res) => {
 
         const metrics = calculateVendorMetrics(ordersRaw, v._id);
         const vObj = v.toObject();
+        delete vObj.identity;
+        if (vObj.userId && typeof vObj.userId === 'object') {
+          vObj.userId = { _id: vObj.userId._id, email: vObj.userId.email, role: vObj.userId.role };
+        }
+        vObj.staffMatches = staffMatchBy.get(String(v._id)) || [];
         const balance = await computeVendorBalance(v._id).catch(() => null);
 
         return {

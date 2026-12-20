@@ -13,12 +13,19 @@
    read from the database each time, not from their login token.
 ====================================================== */
 
+import crypto from 'crypto';
 import express from 'express';
 import mongoose from 'mongoose';
 
 import User from '../models/user.js';
 import Vendor from '../models/vendor.js';
 import AdminAudit from '../models/adminAudit.js';
+import AdminInvite from '../models/adminInvite.js';
+import {
+  emailAliasRegex, validateLegalName, parseDateOfBirth, validatePhone,
+  buildStaffProfile, identityKey, safeDecrypt, sellerMatchesForStaff,
+} from '../utils/identityMatch.js';
+import { mailStaffInvite } from '../utils/email.js';
 import authMiddleware from '../middleware/authMiddleware.js';
 import adminMiddleware from '../middleware/adminMiddleware.js';
 import { ADMIN_LEVELS, LEVEL_LABELS, effectiveAdminLevel, isOwnerUser } from '../utils/adminLevels.js';
@@ -28,7 +35,7 @@ const router = express.Router();
 router.use(authMiddleware);
 router.use(adminMiddleware);
 
-const memberView = (u, lastActionAt, store) => ({
+const memberView = (u, lastActionAt, store, matches) => ({
   id: u._id,
   name: u.name || '',
   username: u.username || '',
@@ -42,7 +49,47 @@ const memberView = (u, lastActionAt, store) => ({
   // Staff can't be sellers. Set when this account also owns a store
   // (left over from before the rule) so the Team page can flag it.
   store: store ? { id: store._id, name: store.storeName || '', status: store.status || '' } : null,
+  // Staff details (legal name, date of birth, phone). Shown only on the
+  // Team page, which needs Full access. Date of birth is never sent back.
+  profile: {
+    complete: !!u.staffProfile?.completedAt,
+    legalName: safeDecrypt(u.staffProfile?.legalName),
+    phone: safeDecrypt(u.staffProfile?.phone),
+    completedAt: u.staffProfile?.completedAt || null,
+  },
+  // Seller stores under OTHER accounts that look like the same person.
+  matches: matches || [],
 });
+
+const FRONTEND = () => process.env.FRONTEND_URL || 'https://sell4life.com';
+const INVITE_HOURS = 48;
+const hashToken = (t) => crypto.createHash('sha256').update(String(t)).digest('hex');
+
+/** Validates { legalName, dateOfBirth, phone }. Returns { ok, value } or { ok:false, error }. */
+function readStaffDetails(body) {
+  const n = validateLegalName(body?.legalName);
+  if (!n.ok) return n;
+  const d = parseDateOfBirth(body?.dateOfBirth, { minAge: 16 });
+  if (!d.ok) return d;
+  const p = validatePhone(body?.phone);
+  if (!p.ok) return p;
+  return { ok: true, value: { legalName: n.value, dateOfBirth: d.value, phone: p.value } };
+}
+
+/** Seller stores whose account email is the same mailbox (aliases included). */
+async function sellerStoresForEmail(email, exceptUserId) {
+  const users = await User.find({ email: emailAliasRegex(email), ...(exceptUserId && { _id: { $ne: exceptUserId } }) }).select('_id role').lean();
+  if (!users.length) return [];
+  return Vendor.find({ userId: { $in: users.map((u) => u._id) } }).select('storeName status').lean();
+}
+
+/** Seller stores with the same legal name + date of birth. */
+async function sellerStoresForIdentity(details) {
+  const key = identityKey(details.legalName, details.dateOfBirth);
+  if (!key) return [];
+  return Vendor.find({ 'identity.identityKey': key }).select('storeName status').lean();
+}
+
 
 /* Only the owner may touch a "full" admin, or make someone "full". */
 function ownerOnlyError(req, currentLevel, newLevel) {
@@ -62,7 +109,7 @@ router.get('/', async (req, res) => {
     const or = [{ role: 'admin' }];
     if (ownerId && mongoose.Types.ObjectId.isValid(ownerId)) or.push({ _id: ownerId });
     const users = await User.find({ $or: or })
-      .select('name username email role adminLevel adminAddedBy adminAddedAt createdAt')
+      .select('name username email role adminLevel adminAddedBy adminAddedAt createdAt staffProfile.completedAt +staffProfile.legalName +staffProfile.phone +staffProfile.identityKey')
       .populate('adminAddedBy', 'email')
       .lean();
 
@@ -76,10 +123,16 @@ router.get('/', async (req, res) => {
       .select('userId storeName status')
       .lean();
     const storeBy = Object.fromEntries(stores.map((v) => [String(v.userId), v]));
+    let matchBy = new Map();
+    try {
+      matchBy = await sellerMatchesForStaff(users, { User, Vendor });
+    } catch (e) {
+      console.error('Team match check failed:', e.message);
+    }
 
     const order = { full: 0, finance: 1, operations: 2, support: 3 };
     const members = users
-      .map((u) => memberView(u, lastBy[String(u._id)], storeBy[String(u._id)]))
+      .map((u) => memberView(u, lastBy[String(u._id)], storeBy[String(u._id)], matchBy.get(String(u._id))))
       .sort((a, b) => (b.isOwner - a.isOwner) || (order[a.level] - order[b.level]) || a.email.localeCompare(b.email));
 
     res.json({
@@ -145,7 +198,7 @@ router.get('/activity', async (req, res) => {
 ------------------------------------------------------ */
 router.post('/', async (req, res) => {
   try {
-    const { userId, level } = req.body || {};
+    const { userId, level, confirmMatch } = req.body || {};
     if (!mongoose.Types.ObjectId.isValid(userId)) return res.status(400).json({ error: 'Invalid user' });
     if (!ADMIN_LEVELS.includes(level)) return res.status(400).json({ error: 'Choose a valid level' });
 
@@ -161,11 +214,30 @@ router.post('/', async (req, res) => {
     if (user.banned || user.active === false) return res.status(400).json({ error: 'This account is banned or inactive' });
     if (!user.emailVerified) return res.status(400).json({ error: 'This account has not verified its email yet' });
 
+    const details = readStaffDetails(req.body);
+    if (!details.ok) return res.status(400).json({ error: details.error, code: 'STAFF_DETAILS' });
+
+    // Same mailbox as a seller (e.g. a Gmail alias): the same person. Blocked.
+    const byEmail = await sellerStoresForEmail(user.email, user._id);
+    if (byEmail.length) {
+      return res.status(400).json({ error: `This email is the same mailbox as the seller store "${byEmail[0].storeName}". Sellers can't be staff.` });
+    }
+    // Same legal name + date of birth as a seller: probably the same person,
+    // but two people can share both, so the admin confirms.
+    const byIdentity = await sellerStoresForIdentity(details.value);
+    if (byIdentity.length && confirmMatch !== true) {
+      return res.status(409).json({
+        code: 'IDENTITY_MATCH',
+        error: `These details match the owner of seller store ${byIdentity.map((v) => `"${v.storeName}"`).join(', ')} (same legal name and date of birth). Staff can't be sellers. Add anyway only if you're sure it's a different person.`,
+        stores: byIdentity.map((v) => v.storeName),
+      });
+    }
+
     // Only the team fields — a full save would re-validate unrelated old data.
-    const set = { role: 'admin', adminLevel: level, adminAddedBy: req.user._id, adminAddedAt: new Date() };
+    const set = { role: 'admin', adminLevel: level, adminAddedBy: req.user._id, adminAddedAt: new Date(), staffProfile: buildStaffProfile(details.value, req.user._id) };
     await User.updateOne({ _id: user._id, role: { $ne: 'admin' } }, { $set: set });
     Object.assign(user, set);
-    req.auditDetail = `Added ${user.email} to the team as ${LEVEL_LABELS[level]}`;
+    req.auditDetail = `Added ${user.email} to the team as ${LEVEL_LABELS[level]}${byIdentity.length ? ' (confirmed despite matching a seller)' : ''}`;
 
     res.json({ success: true, member: memberView(user) });
   } catch (err) {
@@ -229,6 +301,164 @@ router.delete('/:id', async (req, res) => {
     res.json({ success: true });
   } catch (err) {
     console.error('Admin team remove error:', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+/* ------------------------------------------------------
+   PATCH /:id/profile  { legalName, dateOfBirth, phone }
+   Fill in or correct staff details. Anyone with Team access
+   may do their own; only the owner may do a Full admin's.
+------------------------------------------------------ */
+router.patch('/:id/profile', async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) return res.status(400).json({ error: 'Invalid user' });
+    const user = await User.findById(id).select('email role adminLevel');
+    if (!user || (user.role !== 'admin' && !isOwnerUser(user))) return res.status(404).json({ error: 'This person is not on the team' });
+    const self = String(id) === String(req.user._id);
+    if (!self) {
+      if (isOwnerUser(user)) return res.status(403).json({ error: 'Only the owner can change the owner\'s details' });
+      const ownerErr = ownerOnlyError(req, effectiveAdminLevel(user), null);
+      if (ownerErr) return res.status(403).json({ error: ownerErr });
+    }
+    const details = readStaffDetails(req.body);
+    if (!details.ok) return res.status(400).json({ error: details.error, code: 'STAFF_DETAILS' });
+
+    await User.updateOne({ _id: user._id }, { $set: { staffProfile: buildStaffProfile(details.value, req.user._id) } });
+    req.auditDetail = `Updated staff details for ${user.email}`;
+    res.json({ success: true });
+  } catch (err) {
+    console.error('Admin team profile error:', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+/* ------------------------------------------------------
+   INVITATIONS
+   GET    /invites             — pending (and recently expired)
+   POST   /invites             { email, level }
+   POST   /invites/:id/resend  — new link, new 48h
+   DELETE /invites/:id         — cancel
+------------------------------------------------------ */
+const inviteView = (i) => ({
+  id: i._id,
+  email: i.email,
+  level: i.level,
+  invitedBy: i.invitedBy?.email || '',
+  createdAt: i.createdAt,
+  expiresAt: i.expiresAt,
+  expired: new Date(i.expiresAt) <= new Date(),
+  sentCount: i.sentCount || 1,
+  lastSentAt: i.lastSentAt || i.createdAt,
+});
+
+async function sendInvite(invite, token, inviter) {
+  const url = `${FRONTEND()}/account/staff-invite.html#token=${token}`;
+  const r = await mailStaffInvite({
+    to: invite.email,
+    inviterName: inviter?.name || inviter?.email || '',
+    levelLabel: LEVEL_LABELS[invite.level],
+    inviteUrl: url,
+    expiresHours: INVITE_HOURS,
+  });
+  return !!r?.ok;
+}
+
+router.get('/invites', async (req, res) => {
+  try {
+    const since = new Date(Date.now() - 14 * 86400e3);
+    const invites = await AdminInvite.find({ acceptedAt: null, revokedAt: null, expiresAt: { $gt: since } })
+      .sort({ createdAt: -1 })
+      .limit(50)
+      .populate('invitedBy', 'email')
+      .lean();
+    res.json({ invites: invites.map(inviteView) });
+  } catch (err) {
+    console.error('Admin team invites list error:', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.post('/invites', async (req, res) => {
+  try {
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const level = req.body?.level;
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 200) return res.status(400).json({ error: 'Enter a valid email address' });
+    if (!ADMIN_LEVELS.includes(level)) return res.status(400).json({ error: 'Choose a valid level' });
+    const ownerErr = ownerOnlyError(req, null, level);
+    if (ownerErr) return res.status(403).json({ error: ownerErr });
+
+    // Staff accounts are new, separate accounts.
+    if (await User.exists({ email })) {
+      return res.status(409).json({ error: 'This email already has a Sell4Life account. Invite a different email (e.g. a work address), or find the existing account in the search above.' });
+    }
+    const byEmail = await sellerStoresForEmail(email);
+    if (byEmail.length) {
+      return res.status(400).json({ error: `This email is the same mailbox as the seller store "${byEmail[0].storeName}". Sellers can't be staff.` });
+    }
+
+    // One live invitation per email: a new one replaces the old.
+    await AdminInvite.updateMany({ email, acceptedAt: null, revokedAt: null }, { $set: { revokedAt: new Date(), revokedBy: req.user._id } });
+
+    const token = crypto.randomBytes(32).toString('base64url');
+    const invite = await AdminInvite.create({
+      email,
+      level,
+      tokenHash: hashToken(token),
+      invitedBy: req.user._id,
+      expiresAt: new Date(Date.now() + INVITE_HOURS * 3600e3),
+    });
+    const emailSent = await sendInvite(invite, token, req.user);
+    req.auditDetail = `Invited ${email} to the team as ${LEVEL_LABELS[level]}`;
+    res.json({ success: true, emailSent, invite: inviteView({ ...invite.toObject(), invitedBy: { email: req.user.email } }) });
+  } catch (err) {
+    console.error('Admin team invite error:', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+async function loadInvite(req, res) {
+  const { id } = req.params;
+  if (!mongoose.Types.ObjectId.isValid(id)) { res.status(400).json({ error: 'Invalid invitation' }); return null; }
+  const invite = await AdminInvite.findById(id);
+  if (!invite || invite.acceptedAt || invite.revokedAt) { res.status(404).json({ error: 'This invitation is no longer open' }); return null; }
+  const ownerErr = ownerOnlyError(req, invite.level, null);
+  if (ownerErr) { res.status(403).json({ error: ownerErr }); return null; }
+  return invite;
+}
+
+router.post('/invites/:id/resend', async (req, res) => {
+  try {
+    const invite = await loadInvite(req, res);
+    if (!invite) return;
+    if (await User.exists({ email: invite.email })) {
+      return res.status(409).json({ error: 'This email has a Sell4Life account now. Cancel this invitation.' });
+    }
+    const token = crypto.randomBytes(32).toString('base64url');
+    invite.tokenHash = hashToken(token);
+    invite.expiresAt = new Date(Date.now() + INVITE_HOURS * 3600e3);
+    invite.sentCount = (invite.sentCount || 1) + 1;
+    invite.lastSentAt = new Date();
+    await invite.save();
+    const emailSent = await sendInvite(invite, token, req.user);
+    req.auditDetail = `Re-sent the team invitation to ${invite.email}`;
+    res.json({ success: true, emailSent });
+  } catch (err) {
+    console.error('Admin team invite resend error:', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.delete('/invites/:id', async (req, res) => {
+  try {
+    const invite = await loadInvite(req, res);
+    if (!invite) return;
+    await AdminInvite.updateOne({ _id: invite._id, acceptedAt: null }, { $set: { revokedAt: new Date(), revokedBy: req.user._id } });
+    req.auditDetail = `Cancelled the team invitation to ${invite.email}`;
+    res.json({ success: true });
+  } catch (err) {
+    console.error('Admin team invite cancel error:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
