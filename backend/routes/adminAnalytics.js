@@ -729,7 +729,6 @@ router.get('/funnel', async (req, res) => {
       AnalyticsEvent.aggregate([
         { $match: { ...eventMatch, type: { $in: eventTypes } } },
         { $group: { _id: { type: '$type', sessionId: '$sessionId' } } },
-        { $group: { _id: '$_id.type', count: { $sum: 1 } } },
       ]),
       // Real purchases from Order — the 'purchase' AnalyticsEvent this
       // used to read from is never actually fired anywhere in
@@ -738,8 +737,21 @@ router.get('/funnel', async (req, res) => {
       Order.countDocuments(orderMatch),
     ]);
 
+    // A visit that turned into staff (someone signed in as admin/vendor
+    // part-way) or was found to be a bot is left out as a whole, the same
+    // way Visitors and Recent Sessions leave it out, even though its
+    // earlier steps were recorded as a customer's.
+    const pairSessionIds = [...new Set(eventCounts.map((r) => r._id.sessionId))];
+    const excluded = pairSessionIds.length
+      ? new Set(await AnalyticsSession.distinct('sessionId', {
+        sessionId: { $in: pairSessionIds }, $or: [{ isInternal: true }, { isBot: true }],
+      }))
+      : new Set();
     const countByType = {};
-    eventCounts.forEach((r) => { countByType[r._id] = r.count; });
+    eventCounts.forEach((r) => {
+      if (excluded.has(r._id.sessionId)) return;
+      countByType[r._id.type] = (countByType[r._id.type] || 0) + 1;
+    });
 
     let prevCount = null;
     const stages = FUNNEL_STAGES.map((stage) => {
