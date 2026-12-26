@@ -41,7 +41,7 @@ router.post('/event', async (req, res) => {
     const now = new Date();
     const path = String(body.path || '').slice(0, 500);
 
-    let session = await AnalyticsSession.findOne({ sessionId }).select('_id startedAt');
+    let session = await AnalyticsSession.findOne({ sessionId }).select('_id startedAt isInternal');
 
     if (!session) {
       const { device, browser, os } = parseUserAgent(ua);
@@ -99,6 +99,10 @@ router.post('/event', async (req, res) => {
           $inc: { pageViewCount: type === 'pageview' ? 1 : 0, eventCount: 1 },
         }
       );
+      // The visit just became staff: its earlier steps were staff too.
+      if (isInternal && !session.isInternal) {
+        await AnalyticsEvent.updateMany({ sessionId, isInternal: false }, { $set: { isInternal: true } });
+      }
     }
 
     await AnalyticsEvent.create({
