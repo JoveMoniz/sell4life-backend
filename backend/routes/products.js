@@ -98,6 +98,22 @@ export function generateSlug(text) {
 }
 
 /* ======================================================
+   REFURBISHED: WARRANTY NEEDED TO PUBLISH
+   A refurbished seller must say what warranty they give (it can be
+   "No warranty") before a listing goes live. Drafts may leave it empty.
+====================================================== */
+const GRADE_VALUES = ['Excellent', 'Good', 'Fair', 'For Parts', ''];
+const TESTED_VALUES = ['Fully Tested', 'Partially Tested', 'Untested', ''];
+const cleanText = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+const WARRANTY_REQUIRED = {
+  error: 'Add a Warranty Period before publishing, for example "90 days", "1 year" or "No warranty". You can save it as a draft without one.',
+  field: 'warrantyPeriod',
+  code: 'WARRANTY_REQUIRED',
+};
+const needsWarranty = (vendor, active, warranty) =>
+  vendor?.type === 'refurbished' && !!active && !String(warranty || '').trim();
+
+/* ======================================================
    CREATE PRODUCT
 ====================================================== */
 
@@ -170,6 +186,11 @@ router.post('/', authMiddleware, requireApprovedVendor, tierFieldGuard, async (r
        CREATE PRODUCT
     ====================================================== */
 
+    const willBeActive = active !== undefined ? !!active : true;
+    if (needsWarranty(vendor, willBeActive, req.body.warrantyPeriod)) {
+      return res.status(400).json(WARRANTY_REQUIRED);
+    }
+
     const product = await Product.create({
       name,
       description,
@@ -214,6 +235,13 @@ router.post('/', authMiddleware, requireApprovedVendor, tierFieldGuard, async (r
       acceptOffers: !!acceptOffers,
       itemLocation: typeof itemLocation === 'string' ? itemLocation.trim().slice(0, 60) : '',
       ...(resolvedOriginCountry ? { shippingOriginCountry: resolvedOriginCountry } : {}),
+      // Refurbished details (stripped by tierFieldGuard for lower tiers).
+      // These used to be dropped here and only saved on a later edit.
+      ...('conditionGrade' in req.body && GRADE_VALUES.includes(req.body.conditionGrade) ? { conditionGrade: req.body.conditionGrade } : {}),
+      ...('testedStatus' in req.body && TESTED_VALUES.includes(req.body.testedStatus) ? { testedStatus: req.body.testedStatus } : {}),
+      ...('warrantyPeriod' in req.body ? { warrantyPeriod: cleanText(req.body.warrantyPeriod, 60) } : {}),
+      ...('refurbishmentNotes' in req.body ? { refurbishmentNotes: cleanText(req.body.refurbishmentNotes, 2000) } : {}),
+      ...(vendor.type === 'refurbished' && 'serialNumber' in req.body ? { serialNumber: cleanText(req.body.serialNumber, 100) } : {}),
     });
 
     res.status(201).json(product);
@@ -504,6 +532,20 @@ router.patch('/bulk', authMiddleware, requireApprovedVendor, requireTier('refurb
       return res.status(400).json({ error: 'Max delivery days must be greater than or equal to min' });
     }
 
+    if (update.active === true && req.vendor?.type === 'refurbished') {
+      const missing = await Product.countDocuments({
+        _id: { $in: ids }, vendor: req.vendor._id, active: { $ne: true },
+        $or: [{ warrantyPeriod: { $exists: false } }, { warrantyPeriod: { $regex: /^\s*$/ } }],
+      });
+      if (missing) {
+        return res.status(400).json({
+          ...WARRANTY_REQUIRED,
+          error: `${missing} of the selected listing${missing === 1 ? ' has' : 's have'} no Warranty Period. Add one to each (for example "90 days" or "No warranty") before publishing.`,
+          missing,
+        });
+      }
+    }
+
     const hasPriceUpdate = price !== undefined && price !== null && Number.isFinite(Number(price));
 
     if (!Object.keys(update).length && !hasPriceUpdate) {
@@ -705,6 +747,11 @@ router.patch('/:id', authMiddleware, requireApprovedVendor, tierFieldGuard, asyn
     // A Draft product going live for the first time (or going live again
     // after being unpublished) should read as newly published, not as
     // whenever it was originally created — see publishedAt's schema comment.
+    if (('warrantyPeriod' in updates || (!wasActive && product.active))
+      && needsWarranty(vendor, product.active, product.warrantyPeriod)) {
+      return res.status(400).json(WARRANTY_REQUIRED);
+    }
+
     if (!wasActive && product.active) {
       product.publishedAt = new Date();
     }
