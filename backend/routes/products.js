@@ -2,7 +2,7 @@ import { requireApprovedVendor, stripTierFields, requireTier } from '../middlewa
 import { Router } from 'express';
 import mongoose from 'mongoose';
 
-import Product from '../models/product.js';
+import Product, { PUBLIC_HIDDEN } from '../models/product.js';
 import Vendor from '../models/vendor.js';
 import Order from '../models/order.js'; // 🔥 needed for hard delete
 
@@ -281,7 +281,7 @@ router.post('/', authMiddleware, requireApprovedVendor, tierFieldGuard, async (r
 router.get('/slug/:slug', async (req, res) => {
   try {
     const product = await Product.findOne({ slug: req.params.slug })
-      .select('-costPrice -supplier -supplierUrl')
+      .select(PUBLIC_HIDDEN)
       .populate({
         path: 'vendor',
         select: 'storeName storeLogo storeSlug type refurbishedBadge freeReturns',
@@ -403,7 +403,7 @@ router.get('/', async (req, res) => {
     const skip = (Number(page) - 1) * Number(limit);
 
     const rawProducts = await Product.find(query)
-      .select('-costPrice -supplier -supplierUrl')
+      .select(PUBLIC_HIDDEN)
       .populate({
         path: 'vendor',
         select: 'storeName storeLogo type',
@@ -475,7 +475,7 @@ router.get('/:id', async (req, res) => {
     }
 
     const product = await Product.findById(id)
-      .select('-costPrice -supplier -supplierUrl')
+      .select(PUBLIC_HIDDEN)
       .populate({
         path: 'vendor',
         select: 'storeName storeLogo storeSlug type refurbishedBadge freeReturns',

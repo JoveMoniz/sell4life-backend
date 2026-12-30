@@ -55,14 +55,14 @@ router.get('/:slug', async (req, res) => {
       return res.status(404).json({ error: 'Store not found' });
     }
 
-    const Product = (await import('../models/product.js')).default;
+    const { default: Product, PUBLIC_HIDDEN } = await import('../models/product.js');
     const products = await Product.find({
       vendor: vendor._id,
       active: true,
       archived: { $ne: true },
       deletedAt: null,
     })
-      .select('-costPrice -supplier -supplierUrl')
+      .select(PUBLIC_HIDDEN)
       .sort({ createdAt: -1 })
       .lean();
 
