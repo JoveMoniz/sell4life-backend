@@ -608,6 +608,6 @@ productSchema.index({ price: 1 });
 // Fields that are never sent to buyers or visitors (the seller's costs,
 // markup and where the item is sourced). Used by every public product route.
 // serialNumber is hidden at the field level (select: false) instead.
-export const PUBLIC_HIDDEN = '-costPrice -markupPct -supplier -supplierUrl -supplierTitle -supplierVariantRef -variants.supplierVariantRef';
+export const PUBLIC_HIDDEN = '-costPrice -markupPct -supplier -supplierUrl -supplierTitle -supplierVariantRef -variants.supplierVariantRef -metadata.supplierVariantRef';
 
 export default mongoose.models.Product || mongoose.model('Product', productSchema);
