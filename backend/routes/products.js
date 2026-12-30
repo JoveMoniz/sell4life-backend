@@ -191,6 +191,25 @@ router.post('/', authMiddleware, requireApprovedVendor, tierFieldGuard, async (r
       return res.status(400).json(WARRANTY_REQUIRED);
     }
 
+    // Fields the add form sends that used to be silently dropped here and
+    // only saved on a later edit (same plain pass-through the edit route
+    // uses; tier-restricted ones were already stripped by tierFieldGuard).
+    const CREATE_EXTRA_FIELDS = ['comparePrice', 'costPrice', 'markupPct', 'sku', 'trackInventory', 'allowBackorder',
+      'weight', 'dimensions', 'seoTitle', 'seoDescription', 'comingSoon', 'variantDisplay', 'variants', 'addOns'];
+    const extra = {};
+    for (const f of CREATE_EXTRA_FIELDS) {
+      if (req.body[f] !== undefined && req.body[f] !== null) extra[f] = req.body[f];
+    }
+    if ('variantDisplay' in extra && !['color', 'image'].includes(extra.variantDisplay)) delete extra.variantDisplay;
+    if ('comingSoon' in extra) extra.comingSoon = !!extra.comingSoon;
+    if ('variants' in extra && !Array.isArray(extra.variants)) delete extra.variants;
+    if ('addOns' in extra && !Array.isArray(extra.addOns)) delete extra.addOns;
+    // Base price is always the cheapest variant (same rule as editing).
+    if (extra.variants?.length) {
+      const derived = deriveBasePriceFromVariants(extra.variants);
+      if (derived != null) extra.price = derived;
+    }
+
     const product = await Product.create({
       name,
       description,
@@ -242,6 +261,7 @@ router.post('/', authMiddleware, requireApprovedVendor, tierFieldGuard, async (r
       ...('warrantyPeriod' in req.body ? { warrantyPeriod: cleanText(req.body.warrantyPeriod, 60) } : {}),
       ...('refurbishmentNotes' in req.body ? { refurbishmentNotes: cleanText(req.body.refurbishmentNotes, 2000) } : {}),
       ...(vendor.type === 'refurbished' && 'serialNumber' in req.body ? { serialNumber: cleanText(req.body.serialNumber, 100) } : {}),
+      ...extra,
     });
 
     res.status(201).json(product);
