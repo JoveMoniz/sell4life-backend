@@ -453,9 +453,13 @@ const productSchema = new mongoose.Schema(
       default: '',
     },
 
+    // Private to the seller: never sent to buyers or visitors (a public
+    // serial helps fake returns, device cloning and warranty abuse).
+    // Only the seller's own product route asks for it with +serialNumber.
     serialNumber: {
       type: String,
       default: '',
+      select: false,
     },
 
     /* ==============================
