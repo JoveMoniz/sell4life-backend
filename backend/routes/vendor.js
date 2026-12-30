@@ -1188,7 +1188,7 @@ router.get('/products/:id', authMiddleware, requireApprovedVendor, async (req, r
     const product = await Product.findOne({
       _id: req.params.id,
       vendor: vendor._id,
-    });
+    }).select('+serialNumber');
 
     if (!product) {
       return res.status(404).json({ error: 'Product not found' });
