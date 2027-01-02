@@ -3213,6 +3213,7 @@ router.patch(
       const vendorOrder = order.vendorOrders.find(
         (vo) => String(vo.vendorId) === String(vendor._id)
       );
+      if (vendorOrder) vendorOrder.status = getDerivedVendorStatus(vendorOrder, order.items);
 
       await order.save();
 

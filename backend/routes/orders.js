@@ -79,7 +79,9 @@ function normalizeOrder(order) {
     vendorOrders: (order.vendorOrders || []).map((vo) => ({
       vendorId:       String(vo.vendorId),
       vendorStoreName: vo.vendorStoreName || vo.vendorName || '',
-      status:         vo.status,
+      // Worked out from the items (like the admin view) — the stored value
+      // isn't updated by every action (e.g. a seller approving a return).
+      status:         getDerivedVendorStatus(vo, order.items || []),
       trackingNumber: vo.trackingNumber || '',
       carrier:        vo.carrier || '',
     })),
@@ -1156,7 +1158,7 @@ router.patch('/:id/items/:itemId/return-posted', authMiddleware, async (req, res
       return res.status(400).json({ error: 'This item has no approved return waiting to be posted' });
     }
 
-    const trackingNumber = cleanTracking(req.body?.trackingNumber, 60);
+    const trackingNumber = cleanTracking(req.body?.trackingNumber, 60).toUpperCase();
     const carrier = cleanTracking(req.body?.carrier, 40);
     const now = new Date();
     const first = !item.returnShipment?.postedAt;
