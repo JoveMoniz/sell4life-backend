@@ -402,7 +402,9 @@ export function applyMarkItemReturned(order, item, quantity, condition, adminOrV
     item.returnStatus = 'partially_returned';
   }
 
-  item.returnedCondition = condition || 'not_returned';
+  // Pages offer Used / Good / New / Damaged; the schema stores "opened" for Good.
+  const cond = condition === 'good' ? 'opened' : condition;
+  item.returnedCondition = ['new', 'opened', 'used', 'damaged', 'not_returned'].includes(cond) ? cond : (condition ? 'used' : 'not_returned');
   item.returnedAt = new Date();
 
   pushItemHistory(item, {

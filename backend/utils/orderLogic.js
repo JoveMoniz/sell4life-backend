@@ -775,7 +775,7 @@ export function buildVendorAllowedActions(order, vendorId) {
       actions.push({ type: 'Return Rejected', itemId });
     }
 
-    if (item.returnStatus === 'approved' && !alreadyRefunded) {
+    if (item.returnStatus === 'approved' && !alreadyRefunded && item.returnIssue?.status !== 'open') {
       actions.push({ type: 'Returned', itemId });
     }
   });

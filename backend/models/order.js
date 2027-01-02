@@ -223,6 +223,8 @@ const orderItemSchema = new mongoose.Schema({
           'return_approved',
           'return_rejected',
           'return_posted',
+          'return_issue_reported',
+          'return_issue_resolved',
           'returned',
 
           'refund_requested',
@@ -300,6 +302,22 @@ const orderItemSchema = new mongoose.Schema({
     carrier: { type: String, default: '' },
     postedAt: Date,
     updatedAt: Date,
+  },
+
+  // Seller says a different unit came back ("wrong item"). The refund is
+  // held until an admin decides: refund the buyer anyway, or uphold the
+  // seller (return refused).
+  returnIssue: {
+    kind: { type: String, enum: ['', 'wrong_item'], default: '' },
+    status: { type: String, enum: ['', 'open', 'refunded', 'upheld'], default: '' },
+    receivedSerial: { type: String, default: '' },
+    photoId: { type: mongoose.Schema.Types.ObjectId, ref: 'SerialPhoto', default: null },
+    note: { type: String, default: '' },
+    reportedAt: Date,
+    reportedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    resolvedAt: Date,
+    resolvedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    resolutionNote: { type: String, default: '' },
   },
 
   // Serial the buyer gave (read off the device) when asking to return it,
