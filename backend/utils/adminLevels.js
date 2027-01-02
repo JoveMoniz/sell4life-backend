@@ -65,7 +65,8 @@ const RULES = [
   r(['GET'], `/admin/orders/(?!autocomplete$)${ID}`, 'support'),
   r(['POST'], `/admin/orders/${ID}/(resend-delivered-email|resend-confirmation-email|resend-cancellation-email|resend-refund-email)`, 'support'),
   r(['POST'], `/admin/orders/${ID}/items/${ID}/resend-shipped-notification`, 'support'),
-  r(['PATCH'], `/admin/orders/${ID}/items/${ID}/(cancel|retry-cj-cancel|abandon-cj-cancel|approve-return|reject-return|mark-returned)`, 'operations'),
+  r(['PATCH'], `/admin/orders/${ID}/items/${ID}/(cancel|retry-cj-cancel|abandon-cj-cancel|approve-return|reject-return|mark-returned|return-issue)`, 'operations'),
+  r(['GET'], `/admin/orders/${ID}/items/${ID}/serial/photo/${ID}`, 'support'),
   r(['PATCH'], `/admin/orders/${ID}/status`, 'operations'),
   // Stopping a scheduled refund is the safe direction — operations may do it.
   r(['PATCH'], `/admin/orders/${ID}/cancel-refund`, 'operations'),

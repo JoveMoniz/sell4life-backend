@@ -183,6 +183,24 @@ export function mailAdminDisputeOpened({ to, orderRef, orderId, amount, currency
   });
 }
 
+export function mailAdminReturnIssue({ to, orderRef, orderId, itemName, storeName, note }) {
+  const esc = (s) => String(s || '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  return sendMail({
+    to,
+    subject: `⚠ Return on hold: wrong item reported — ${orderRef}`,
+    html: `<div style="font-family:sans-serif;font-size:13px;max-width:560px;margin:0 auto;color:#111827">
+      ${logoHeader}
+      <p style="font-size:15px;font-weight:700;color:#b91c1c;margin:0 0 8px">A seller says the wrong item came back</p>
+      <p style="margin:0 0 10px;color:#374151">Order <strong>${esc(orderRef)}</strong> · ${esc(itemName)} · seller <strong>${esc(storeName)}</strong></p>
+      <p style="margin:0 0 10px;color:#374151">Seller's note: ${esc(note)}</p>
+      <p style="margin:0 0 10px;color:#374151">The buyer's refund is on hold until you decide: refund the buyer anyway, or uphold the seller.</p>
+      <p style="margin-top:16px"><a href="${process.env.FRONTEND_URL || 'https://sell4life.com'}/account/admin/order-details.html?id=${orderId}" style="background:#0b6b6a;color:#fff;padding:7px 14px;border-radius:6px;text-decoration:none;font-size:13px">Review the order</a></p>
+      <hr style="border:none;border-top:1px solid #e5e7eb;margin:20px 0">
+      <p style="font-size:11px;color:#9ca3af">Sell4Life Admin Alerts</p>
+    </div>`,
+  });
+}
+
 export function mailVendorDisputeOpened({ to, storeName, orderRef }) {
   return sendMail({
     to,

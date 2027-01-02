@@ -16,7 +16,12 @@ import { requireApprovedVendor } from '../middleware/vendorMiddleware.js';
 import Order from '../models/order.js';
 import SerialPhoto from '../models/serialPhoto.js';
 import { findOrderItem } from '../utils/returnLogic.js';
-import { readSerialFromImage, cleanSerial } from '../utils/serialRead.js';
+import { readSerialFromImage, cleanSerial, serialsMatch } from '../utils/serialRead.js';
+import { pushItemHistory, pushUniqueHistory } from '../utils/historyLogic.js';
+import { queueOrderNotice } from '../utils/orderNotices.js';
+import { getDerivedOrderStatus, getDerivedVendorStatus } from '../utils/orderLogic.js';
+import { mailAdminReturnIssue } from '../utils/email.js';
+import User from '../models/user.js';
 
 const router = express.Router();
 
@@ -139,6 +144,76 @@ router.get('/orders/:orderId/items/:itemId/serial/photo/:photoId', authMiddlewar
     res.send(photo.data);
   } catch (err) {
     console.error('Serial photo fetch error:', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+/* ======================================================
+   WRONG ITEM RECEIVED (seller) — the approved return came back as a
+   different unit. Holds the refund (Mark Returned is blocked) and asks an
+   admin to decide. { receivedSerial?, photoId?, note }
+====================================================== */
+router.patch('/orders/:orderId/items/:itemId/wrong-item', authMiddleware, requireApprovedVendor, async (req, res) => {
+  try {
+    const found = await loadOwnedItem(req, res);
+    if (!found) return;
+    const { order, item } = found;
+    if (item.returnStatus !== 'approved') return res.status(400).json({ error: 'Only an approved return that is on its way back can be reported' });
+    if (item.returnIssue?.status === 'open') return res.status(400).json({ error: 'You have already reported this return. Sell4Life is reviewing it.' });
+    if (['scheduled', 'processing', 'processed'].includes(item.refundStatus)) return res.status(400).json({ error: 'A refund is already scheduled or done for this item' });
+
+    const note = String(req.body?.note || '').replace(/[\u0000-\u0008\u000b-\u001f]/g, '').trim().slice(0, 1000);
+    if (note.length < 5) return res.status(400).json({ error: 'Please describe what arrived (at least a few words)' });
+    const receivedSerial = cleanSerial(req.body?.receivedSerial);
+    if (receivedSerial && item.shippedSerial?.number && serialsMatch(receivedSerial, item.shippedSerial.number)) {
+      return res.status(400).json({ error: 'That serial matches the one you sent, so it is your unit. If it came back damaged, mark it returned and choose the condition.' });
+    }
+    let photoId = null;
+    if (req.body?.photoId) {
+      if (!mongoose.Types.ObjectId.isValid(req.body.photoId)) return res.status(400).json({ error: 'Invalid photo' });
+      const photo = await SerialPhoto.findOne({ _id: req.body.photoId, order: order._id, itemId: item._id, role: 'seller' }).select('_id');
+      if (!photo) return res.status(400).json({ error: 'Photo not found for this item' });
+      photoId = photo._id;
+    }
+
+    const now = new Date();
+    item.returnIssue = {
+      kind: 'wrong_item', status: 'open', receivedSerial, photoId, note,
+      reportedAt: now, reportedBy: req.user._id,
+    };
+    pushItemHistory(item, {
+      type: 'return_issue_reported',
+      status: 'approved',
+      quantity: Number(item.returnApprovedQuantity || 0),
+      // History is visible to the buyer: no serials or seller notes here
+      // (they stay in returnIssue, seen by the seller and admins).
+      note: 'Seller reported the wrong item came back. Refund on hold for Sell4Life review.',
+      by: req.user._id,
+      at: now,
+    });
+    pushUniqueHistory(order, 'Return On Hold', `Seller reported the wrong item came back for ${item.name}`);
+    queueOrderNotice(order, item,
+      `The seller says the item they received back for “${item.name}” isn't the one they sent. Your refund is on hold while Sell4Life reviews it, and we may contact you. If you think this is a mistake, reply here.`,
+      { toBuyer: true, toVendor: false });
+    order.vendorOrders.forEach((vo) => { vo.status = getDerivedVendorStatus(vo, order.items); });
+    order.status = getDerivedOrderStatus(order);
+    order.markModified('items');
+    await order.save();
+
+    // Tell the admins (best effort).
+    try {
+      const admins = await User.find({ role: 'admin' }).select('email').lean();
+      const orderRef = order.shortId || String(order._id).slice(-8).toUpperCase();
+      for (const a of admins) {
+        if (a.email) await mailAdminReturnIssue({ to: a.email, orderRef, orderId: String(order._id), itemName: item.name, storeName: req.vendor.storeName, note });
+      }
+    } catch (mailErr) {
+      console.warn('[email] wrong-item admin alert failed:', mailErr.message);
+    }
+
+    res.json({ success: true, returnIssue: item.returnIssue });
+  } catch (err) {
+    console.error('Wrong item report error:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });

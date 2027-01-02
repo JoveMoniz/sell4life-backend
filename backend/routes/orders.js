@@ -64,6 +64,13 @@ function sanitizeItemForBuyer(item) {
       : undefined;
     if (!obj.returnSerial) delete obj.returnSerial;
   }
+  // Only the state of a wrong-item report, not the seller's serials/notes.
+  if (obj.returnIssue) {
+    obj.returnIssue = obj.returnIssue.status
+      ? { kind: obj.returnIssue.kind, status: obj.returnIssue.status, reportedAt: obj.returnIssue.reportedAt, resolvedAt: obj.returnIssue.resolvedAt }
+      : undefined;
+    if (!obj.returnIssue) delete obj.returnIssue;
+  }
   return obj;
 }
 

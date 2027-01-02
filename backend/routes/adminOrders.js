@@ -37,6 +37,7 @@ import mongoose from 'mongoose';
 import stripe from '../config/stripe.js';
 
 import Order from '../models/order.js';
+import SerialPhoto from '../models/serialPhoto.js';
 import User from '../models/user.js';
 import Vendor from '../models/vendor.js';
 import Product from '../models/product.js';
@@ -1937,6 +1938,85 @@ router.patch('/:id/items/:itemId/reject-return', authMiddleware, adminMiddleware
 });
 
 /* ======================================================
+   WRONG-ITEM REVIEW (ADMIN) — decide a seller's "wrong item came back"
+   report. { decision: 'refund' | 'uphold', note }
+     refund → marked returned, the usual 24h-held return refund
+     uphold → return refused (no refund), both sides told
+====================================================== */
+router.patch('/:id/items/:itemId/return-issue', authMiddleware, adminMiddleware, async (req, res) => {
+  try {
+    const { id, itemId } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id) || !mongoose.Types.ObjectId.isValid(itemId)) return res.status(400).json({ error: 'Invalid id' });
+    const decision = req.body?.decision;
+    if (!['refund', 'uphold'].includes(decision)) return res.status(400).json({ error: 'Choose refund or uphold' });
+    const note = String(req.body?.note || '').trim().slice(0, 500);
+    if (note.length < 3) return res.status(400).json({ error: 'Please give a short reason — it is shown to the buyer and seller' });
+
+    const order = await Order.findById(id);
+    if (!order) return res.status(404).json({ error: 'Order not found' });
+    const item = findOrderItem(order, itemId);
+    if (!item) return res.status(404).json({ error: 'Item not found' });
+    if (item.returnIssue?.status !== 'open') return res.status(400).json({ error: 'There is no open wrong-item report on this item' });
+
+    const now = new Date();
+    if (decision === 'refund') {
+      const qty = Number(item.returnApprovedQuantity || 0) - Number(item.returnQuantity || 0);
+      const check = validateMarkItemReturned(order, item, qty);
+      if (!check.ok) return res.status(400).json({ error: check.error });
+      if (['scheduled', 'processing'].includes(item.refundStatus)) return res.status(400).json({ error: 'A refund is already scheduled or processing for this item' });
+      applyMarkItemReturned(order, item, qty, 'used', req.user._id);
+      scheduleItemRefund(order, item, qty, {
+        kind: 'return', reason: `Wrong-item report reviewed: buyer refunded (${note})`, actorId: req.user._id, actorRole: 'admin',
+      });
+      queueOrderNotice(order, item, `Sell4Life reviewed the return of “${item.name}” and the buyer will be refunded. Note: ${note}`);
+    } else {
+      applyReturnRejection(order, item, `The item returned doesn't match the one the seller sent. ${note}`, req.user._id);
+      const buyerEmail = order.email || (await order.populate('user', 'email').then(o => o.user?.email).catch(() => null));
+      if (buyerEmail) {
+        mailReturnStatusChange({ to: buyerEmail, orderRef: order.shortId || order._id, itemName: item.name, approved: false, reason: `The item returned doesn't match the one the seller sent. ${note}` }).catch(() => {});
+      }
+    }
+
+    item.returnIssue.status = decision === 'refund' ? 'refunded' : 'upheld';
+    item.returnIssue.resolvedAt = now;
+    item.returnIssue.resolvedBy = req.user._id;
+    item.returnIssue.resolutionNote = note;
+    pushItemHistory(item, {
+      type: 'return_issue_resolved',
+      status: item.returnStatus,
+      note: decision === 'refund' ? `Admin reviewed the wrong-item report: buyer refunded (${note})` : `Admin upheld the seller's wrong-item report: return refused (${note})`,
+      by: req.user._id,
+      at: now,
+    });
+    order.vendorOrders.forEach((vo) => { vo.status = getDerivedVendorStatus(vo, order.items); });
+    order.status = getDerivedOrderStatus(order);
+    order.markModified('items');
+    await order.save();
+    res.json({ success: true, returnStatus: item.returnStatus, refundStatus: item.refundStatus, returnIssue: item.returnIssue });
+  } catch (err) {
+    console.error('Admin wrong-item review error:', err);
+    res.status(500).json({ error: 'Failed to save the decision' });
+  }
+});
+
+// Serial photos (seller's label, buyer's return, seller's "what arrived") for review.
+router.get('/:id/items/:itemId/serial/photo/:photoId', authMiddleware, adminMiddleware, async (req, res) => {
+  try {
+    const { id, itemId, photoId } = req.params;
+    if (![id, itemId, photoId].every((x) => mongoose.Types.ObjectId.isValid(x))) return res.status(400).json({ error: 'Invalid id' });
+    const photo = await SerialPhoto.findOne({ _id: photoId, order: id, itemId }).select('+data mime');
+    if (!photo) return res.status(404).json({ error: 'Photo not found' });
+    res.set('Content-Type', photo.mime);
+    res.set('Cache-Control', 'private, no-store');
+    res.set('X-Content-Type-Options', 'nosniff');
+    res.send(photo.data);
+  } catch (err) {
+    console.error('Admin serial photo error:', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+/* ======================================================
    MARK ITEM RETURNED (ADMIN)
 ====================================================== */
 router.patch('/:id/items/:itemId/mark-returned', authMiddleware, adminMiddleware, async (req, res) => {
@@ -1957,6 +2037,10 @@ router.patch('/:id/items/:itemId/mark-returned', authMiddleware, adminMiddleware
 
     const check = validateMarkItemReturned(order, item, quantity);
     if (!check.ok) return res.status(400).json({ error: check.error });
+
+    if (item.returnIssue?.status === 'open') {
+      return res.status(400).json({ error: 'The seller reported the wrong item came back. Use Review wrong item to decide.' });
+    }
 
     if (['scheduled', 'processing'].includes(item.refundStatus)) {
       return res.status(400).json({ error: 'A refund is already scheduled or processing for this item' });

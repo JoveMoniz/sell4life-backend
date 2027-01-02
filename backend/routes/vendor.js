@@ -2058,7 +2058,7 @@ router.get('/orders', authMiddleware, requireVendor, async (req, res) => {
       // Serials are private to the seller of each item.
       obj.items = (obj.items || []).map((i) => {
         if (String(i.vendorId) === String(vendor._id)) return i;
-        const { shippedSerial, returnSerial, ...rest } = i;
+        const { shippedSerial, returnSerial, returnIssue, ...rest } = i;
         return rest;
       });
       return {
@@ -2156,7 +2156,7 @@ router.get('/orders/:id', authMiddleware, requireVendor, async (req, res) => {
           .filter((p) => p.serialNumber).map((p) => [String(p._id), p.serialNumber]))
       : new Map();
     orderObj.items = orderObj.items.map((i) => {
-      if (String(i.vendorId) !== String(vendor._id)) { const { shippedSerial, returnSerial, ...rest } = i; return rest; }
+      if (String(i.vendorId) !== String(vendor._id)) { const { shippedSerial, returnSerial, returnIssue, ...rest } = i; return rest; }
       const ls = !i.shippedSerial?.number && listingSerials.get(String(i.productId));
       return ls ? { ...i, listingSerial: ls } : i;
     });
@@ -3325,6 +3325,10 @@ router.patch(
         return res.status(400).json({
           error: check.error,
         });
+      }
+
+      if (item.returnIssue?.status === 'open') {
+        return res.status(400).json({ error: 'This return is on hold while Sell4Life reviews your wrong-item report' });
       }
 
       if (['scheduled', 'processing'].includes(item.refundStatus)) {
