@@ -1006,6 +1006,27 @@ router.post('/:id/items/:itemId/serial/photo', authMiddleware, async (req, res) 
   }
 });
 
+// Instant check while the buyer fills the return form: says only whether
+// the number matches, never what the seller's number is.
+router.post('/:id/items/:itemId/serial/check', authMiddleware, async (req, res) => {
+  const { id, itemId } = req.params;
+  if (!mongoose.Types.ObjectId.isValid(id) || !mongoose.Types.ObjectId.isValid(itemId)) {
+    return res.status(400).json({ error: 'Invalid id' });
+  }
+  try {
+    const order = await Order.findById(id).select('user items');
+    if (!order || String(order.user) !== String(req.user.id)) return res.status(403).json({ error: 'Not allowed' });
+    const item = findOrderItem(order, itemId);
+    if (!item || !item.shippedSerial?.number) return res.json({ match: null });
+    const number = cleanSerial(req.body?.serialNumber);
+    if (number.length < 3) return res.json({ match: null });
+    res.json({ match: serialsMatch(number, item.shippedSerial.number) });
+  } catch (err) {
+    console.error('Serial check error:', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
 router.post('/:id/items/:itemId/return-request', authMiddleware, async (req, res) => {
   const { id, itemId } = req.params;
   const { quantity, reason, reasonCategory } = req.body;
