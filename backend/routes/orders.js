@@ -50,6 +50,9 @@ function sanitizeItemForBuyer(item) {
   const obj = typeof item.toObject === 'function' ? item.toObject() : { ...item };
   delete obj.supplier;
   delete obj.supplierUrl;
+  // The serial of the unit sent stays private: a returning buyer must read
+  // it off the device itself, so it can't be copied from here.
+  delete obj.shippedSerial;
   return obj;
 }
 
