@@ -222,6 +222,7 @@ const orderItemSchema = new mongoose.Schema({
           'return_requested',
           'return_approved',
           'return_rejected',
+          'return_posted',
           'returned',
 
           'refund_requested',
@@ -290,6 +291,15 @@ const orderItemSchema = new mongoose.Schema({
     photoId: { type: mongoose.Schema.Types.ObjectId, ref: 'SerialPhoto', default: null },
     recordedAt: Date,
     recordedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  },
+
+  // The buyer's "I've posted it" after a return is approved: proof of
+  // sending (tracking optional — some people post without it).
+  returnShipment: {
+    trackingNumber: { type: String, default: '' },
+    carrier: { type: String, default: '' },
+    postedAt: Date,
+    updatedAt: Date,
   },
 
   // Serial the buyer gave (read off the device) when asking to return it,

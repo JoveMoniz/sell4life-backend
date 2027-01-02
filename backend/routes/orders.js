@@ -15,7 +15,7 @@ import {
   getDerivedPaymentStatus,
 } from '../utils/orderLogic.js';
 
-import { pushUniqueHistory } from '../utils/historyLogic.js';
+import { pushUniqueHistory, pushItemHistory } from '../utils/historyLogic.js';
 import { mailVendorCancelRequest } from '../utils/email.js';
 
 import { findOrderItem, validateReturnRequest, applyReturnRequest } from '../utils/returnLogic.js';
@@ -1106,6 +1106,8 @@ router.post('/:id/items/:itemId/return-request', authMiddleware, async (req, res
 
     applyReturnRequest(order, item, quantity, reason, req.user._id, reasonCategory);
     if (returnSerial) item.returnSerial = returnSerial;
+    // A new return starts with no "posted" record from an earlier one.
+    item.returnShipment = { trackingNumber: '', carrier: '' };
 
     // =====================================================
     // RECALCULATE VENDOR STATUS
@@ -1127,6 +1129,68 @@ router.post('/:id/items/:itemId/return-request', authMiddleware, async (req, res
   } catch (err) {
     console.error('ITEM RETURN REQUEST ERROR:', err);
     res.status(500).json({ error: 'Return request failed' });
+  }
+});
+
+/* ======================================================
+   BUYER: "I'VE POSTED IT" — after the seller approves a return, the buyer
+   says they've sent it back, optionally with tracking. The seller is told
+   in Messages. Can be corrected (e.g. a typo in the tracking) until the
+   seller marks the item returned.
+====================================================== */
+const cleanTracking = (s, max) => String(s || '').replace(/[\u0000-\u001f<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, max);
+
+router.patch('/:id/items/:itemId/return-posted', authMiddleware, async (req, res) => {
+  const { id, itemId } = req.params;
+  if (!mongoose.Types.ObjectId.isValid(id) || !mongoose.Types.ObjectId.isValid(itemId)) {
+    return res.status(400).json({ error: 'Invalid id' });
+  }
+  try {
+    const order = await Order.findById(id);
+    if (!order || String(order.user) !== String(req.user.id)) return res.status(403).json({ error: 'Not allowed' });
+    const item = findOrderItem(order, itemId);
+    if (!item || String(item._id) !== String(itemId)) return res.status(404).json({ error: 'Item not found' });
+
+    const stillToCome = Number(item.returnApprovedQuantity || 0) - Number(item.returnQuantity || 0);
+    if (!['approved', 'partially_returned'].includes(item.returnStatus) || stillToCome <= 0) {
+      return res.status(400).json({ error: 'This item has no approved return waiting to be posted' });
+    }
+
+    const trackingNumber = cleanTracking(req.body?.trackingNumber, 60);
+    const carrier = cleanTracking(req.body?.carrier, 40);
+    const now = new Date();
+    const first = !item.returnShipment?.postedAt;
+
+    item.returnShipment = {
+      trackingNumber,
+      carrier,
+      postedAt: first ? now : item.returnShipment.postedAt,
+      updatedAt: now,
+    };
+
+    const trackText = trackingNumber ? `tracking ${trackingNumber}${carrier ? ` via ${carrier}` : ''}` : 'no tracking number given';
+    pushItemHistory(item, {
+      type: 'return_posted',
+      status: item.returnStatus,
+      quantity: stillToCome,
+      note: first ? `Buyer posted the return (${trackText})` : `Buyer updated the return tracking (${trackText})`,
+      by: req.user._id,
+      at: now,
+    });
+    if (first) pushUniqueHistory(order, 'Return Posted', `Buyer posted ${item.name} back (${trackText})`);
+
+    queueOrderNotice(order, item,
+      first
+        ? `The buyer has posted “${item.name}” back to you (${trackText}). When it arrives, check it${item.shippedSerial?.number ? ' and its serial number' : ''}, then mark it returned.`
+        : `The buyer updated the return tracking for “${item.name}”: ${trackText}.`,
+      { toBuyer: false, toVendor: true });
+
+    order.markModified('items');
+    await order.save();
+    res.json(normalizeOrder(order));
+  } catch (err) {
+    console.error('RETURN POSTED ERROR:', err);
+    res.status(500).json({ error: 'Could not save. Please try again.' });
   }
 });
 
