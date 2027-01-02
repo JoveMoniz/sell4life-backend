@@ -292,6 +292,17 @@ const orderItemSchema = new mongoose.Schema({
     recordedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   },
 
+  // Serial the buyer gave (read off the device) when asking to return it,
+  // and whether it matched shippedSerial. A mismatch doesn't block the
+  // return — it flags it for the seller, who checks the unit that arrives.
+  returnSerial: {
+    number: { type: String, default: '' },
+    source: { type: String, enum: ['', 'barcode', 'photo', 'typed'], default: '' },
+    photoId: { type: mongoose.Schema.Types.ObjectId, ref: 'SerialPhoto', default: null },
+    match: { type: Boolean, default: null },
+    recordedAt: Date,
+  },
+
   shippedAt: Date,
   deliveredAt: Date,
   cancelledAt: Date,

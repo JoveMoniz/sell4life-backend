@@ -2054,8 +2054,15 @@ router.get('/orders', authMiddleware, requireVendor, async (req, res) => {
 
       const derivedVendorStatus = getDerivedVendorStatus(vendorOrder, order.items || []);
 
+      const obj = order.toObject();
+      // Serials are private to the seller of each item.
+      obj.items = (obj.items || []).map((i) => {
+        if (String(i.vendorId) === String(vendor._id)) return i;
+        const { shippedSerial, returnSerial, ...rest } = i;
+        return rest;
+      });
       return {
-        ...order.toObject(),
+        ...obj,
 
         status: derivedVendorStatus,
 
@@ -2149,7 +2156,7 @@ router.get('/orders/:id', authMiddleware, requireVendor, async (req, res) => {
           .filter((p) => p.serialNumber).map((p) => [String(p._id), p.serialNumber]))
       : new Map();
     orderObj.items = orderObj.items.map((i) => {
-      if (String(i.vendorId) !== String(vendor._id)) { const { shippedSerial, ...rest } = i; return rest; }
+      if (String(i.vendorId) !== String(vendor._id)) { const { shippedSerial, returnSerial, ...rest } = i; return rest; }
       const ls = !i.shippedSerial?.number && listingSerials.get(String(i.productId));
       return ls ? { ...i, listingSerial: ls } : i;
     });
