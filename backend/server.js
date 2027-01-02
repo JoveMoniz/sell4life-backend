@@ -31,6 +31,7 @@ import { startAnalyticsRollupWorker } from './jobs/analyticsRollupWorker.js';
 import { startSellerInviteWorker } from './jobs/sellerInviteWorker.js';
 import authRoute from './routes/auth.js';
 import vendorRoutes from './routes/vendor.js';
+import vendorSerialRoutes from './routes/vendorSerial.js';
 import ordersRoute from './routes/orders.js';
 import productsRoute from './routes/products.js';
 import cartRoutes from './routes/cart.js';
@@ -239,6 +240,11 @@ app.use((req, res, next) => {
     return next();
   }
 
+  // Serial-number photos (routes/vendorSerial.js) need more room than the
+  // usual 1mb; the route itself caps the decoded image at 2.5MB.
+  if (/\/serial\/photo$/.test(req.path)) {
+    return express.json({ limit: '4mb' })(req, res, next);
+  }
   return express.json({ limit: '1mb' })(req, res, next);
 });
 
@@ -304,6 +310,7 @@ if (!ownerId) {
 app.use('/api/auth', authRoute);
 app.use('/api/auth', passwordResetRoute);
 app.use('/api/vendor', vendorRoutes);
+app.use('/api/vendor', vendorSerialRoutes);
 app.use('/api/orders', ordersRoute);
 app.use('/api/products', productsRoute);
 app.use('/api/cart', cartRoutes);

@@ -281,6 +281,17 @@ const orderItemSchema = new mongoose.Schema({
   trackingNumber: { type: String, default: '' },
   carrier: { type: String, default: '' },
 
+  // Serial number of the exact unit the seller sent (routes/vendorSerial.js).
+  // Private to the seller and admins — stripped from every buyer response —
+  // so a return can be checked against it.
+  shippedSerial: {
+    number: { type: String, default: '' },
+    source: { type: String, enum: ['', 'barcode', 'photo', 'typed'], default: '' },
+    photoId: { type: mongoose.Schema.Types.ObjectId, ref: 'SerialPhoto', default: null },
+    recordedAt: Date,
+    recordedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  },
+
   shippedAt: Date,
   deliveredAt: Date,
   cancelledAt: Date,

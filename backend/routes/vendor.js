@@ -2167,8 +2167,23 @@ router.get('/orders/:id', authMiddleware, requireVendor, async (req, res) => {
     const { currency: ordCurrency, rate: ordRate, symbol: ordSymbol } = await resolvePayoutCurrency(vendor.country);
     const displayCurrency = ordCurrency !== 'GBP' ? { currency: ordCurrency, rate: ordRate, symbol: ordSymbol } : null;
 
+    // Serial numbers: this seller sees only their own items' serials, and
+    // for items with none recorded yet, the listing's own Serial Number
+    // (one-off items) is offered as a pre-fill.
+    const orderObj = order.toObject();
+    const needPrefill = orderObj.items.filter((i) => String(i.vendorId) === String(vendor._id) && !i.shippedSerial?.number && i.productId);
+    const listingSerials = needPrefill.length
+      ? new Map((await Product.find({ _id: { $in: needPrefill.map((i) => i.productId) }, vendor: vendor._id }).select('+serialNumber').lean())
+          .filter((p) => p.serialNumber).map((p) => [String(p._id), p.serialNumber]))
+      : new Map();
+    orderObj.items = orderObj.items.map((i) => {
+      if (String(i.vendorId) !== String(vendor._id)) { const { shippedSerial, ...rest } = i; return rest; }
+      const ls = !i.shippedSerial?.number && listingSerials.get(String(i.productId));
+      return ls ? { ...i, listingSerial: ls } : i;
+    });
+
     res.json({
-      ...order.toObject(),
+      ...orderObj,
 
       status: getDerivedVendorStatus(vendorOrder, order.items),
 
