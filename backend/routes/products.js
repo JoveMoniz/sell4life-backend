@@ -105,13 +105,7 @@ export function generateSlug(text) {
 const GRADE_VALUES = ['Excellent', 'Good', 'Fair', 'For Parts', ''];
 const TESTED_VALUES = ['Fully Tested', 'Partially Tested', 'Untested', ''];
 const cleanText = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
-const WARRANTY_REQUIRED = {
-  error: 'Add a Warranty Period before publishing, for example "90 days", "1 year" or "No warranty". You can save it as a draft without one.',
-  field: 'warrantyPeriod',
-  code: 'WARRANTY_REQUIRED',
-};
-const needsWarranty = (vendor, active, warranty) =>
-  vendor?.type === 'refurbished' && !!active && !String(warranty || '').trim();
+// Warranty Period is optional: an empty one shows buyers "No seller warranty".
 
 /* ======================================================
    CREATE PRODUCT
@@ -185,11 +179,6 @@ router.post('/', authMiddleware, requireApprovedVendor, tierFieldGuard, async (r
     /* ======================================================
        CREATE PRODUCT
     ====================================================== */
-
-    const willBeActive = active !== undefined ? !!active : true;
-    if (needsWarranty(vendor, willBeActive, req.body.warrantyPeriod)) {
-      return res.status(400).json(WARRANTY_REQUIRED);
-    }
 
     // Fields the add form sends that used to be silently dropped here and
     // only saved on a later edit (same plain pass-through the edit route
@@ -552,20 +541,6 @@ router.patch('/bulk', authMiddleware, requireApprovedVendor, requireTier('refurb
       return res.status(400).json({ error: 'Max delivery days must be greater than or equal to min' });
     }
 
-    if (update.active === true && req.vendor?.type === 'refurbished') {
-      const missing = await Product.countDocuments({
-        _id: { $in: ids }, vendor: req.vendor._id, active: { $ne: true },
-        $or: [{ warrantyPeriod: { $exists: false } }, { warrantyPeriod: { $regex: /^\s*$/ } }],
-      });
-      if (missing) {
-        return res.status(400).json({
-          ...WARRANTY_REQUIRED,
-          error: `${missing} of the selected listing${missing === 1 ? ' has' : 's have'} no Warranty Period. Add one to each (for example "90 days" or "No warranty") before publishing.`,
-          missing,
-        });
-      }
-    }
-
     const hasPriceUpdate = price !== undefined && price !== null && Number.isFinite(Number(price));
 
     if (!Object.keys(update).length && !hasPriceUpdate) {
@@ -767,11 +742,6 @@ router.patch('/:id', authMiddleware, requireApprovedVendor, tierFieldGuard, asyn
     // A Draft product going live for the first time (or going live again
     // after being unpublished) should read as newly published, not as
     // whenever it was originally created — see publishedAt's schema comment.
-    if (('warrantyPeriod' in updates || (!wasActive && product.active))
-      && needsWarranty(vendor, product.active, product.warrantyPeriod)) {
-      return res.status(400).json(WARRANTY_REQUIRED);
-    }
-
     if (!wasActive && product.active) {
       product.publishedAt = new Date();
     }
