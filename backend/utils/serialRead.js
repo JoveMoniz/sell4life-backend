@@ -30,6 +30,13 @@ export function cleanSerial(s) {
   return String(s || '').trim().toUpperCase().replace(/^(S\/?N|SERIAL( NO\.?| NUMBER)?|IMEI\s*\d?)\s*[:#]?\s*/i, '').replace(/[^A-Z0-9\-/.]/g, '').slice(0, 64);
 }
 
+// Same unit? Ignores case and separators ("ab-12/3" = "AB123").
+export function serialsMatch(a, b) {
+  const k = (s) => cleanSerial(s).replace(/[-/.]/g, '');
+  const x = k(a), y = k(b);
+  return !!x && x === y;
+}
+
 export async function readSerialFromImage(buffer, mediaType) {
   if (!process.env.ANTHROPIC_API_KEY) return null;
   try {

@@ -22,6 +22,9 @@ import { findOrderItem, validateReturnRequest, applyReturnRequest } from '../uti
 
 import Vendor from '../models/vendor.js';
 import Order from '../models/order.js';
+import SerialPhoto from '../models/serialPhoto.js';
+import { decodeImage } from './vendorSerial.js';
+import { readSerialFromImage, cleanSerial, serialsMatch } from '../utils/serialRead.js';
 import Product from '../models/product.js';
 import User from '../models/user.js';
 
@@ -52,7 +55,15 @@ function sanitizeItemForBuyer(item) {
   delete obj.supplierUrl;
   // The serial of the unit sent stays private: a returning buyer must read
   // it off the device itself, so it can't be copied from here.
+  // The buyer only learns THAT a serial is needed for a return.
+  obj.serialRequired = !!obj.shippedSerial?.number;
   delete obj.shippedSerial;
+  if (obj.returnSerial) {
+    obj.returnSerial = obj.returnSerial.number
+      ? { number: obj.returnSerial.number, recordedAt: obj.returnSerial.recordedAt }
+      : undefined;
+    if (!obj.returnSerial) delete obj.returnSerial;
+  }
   return obj;
 }
 
@@ -955,6 +966,46 @@ router.patch('/:id/items/:itemId/cancel-request', authMiddleware, async (req, re
    NEW ITEM-LEVEL PARTIAL RETURN ROUTE
 ====================================================== */
 
+/* ======================================================
+   RETURN SERIAL PHOTO (buyer)
+   The buyer photographs the serial on the item they're sending back; it's
+   read the same way as the seller's (barcode on the phone, else Claude)
+   and kept as evidence for the seller.
+====================================================== */
+const MAX_BUYER_SERIAL_PHOTOS = 10;
+
+router.post('/:id/items/:itemId/serial/photo', authMiddleware, async (req, res) => {
+  const { id, itemId } = req.params;
+  if (!mongoose.Types.ObjectId.isValid(id) || !mongoose.Types.ObjectId.isValid(itemId)) {
+    return res.status(400).json({ error: 'Invalid id' });
+  }
+  try {
+    const order = await Order.findById(id);
+    if (!order || String(order.user) !== String(req.user.id)) return res.status(403).json({ error: 'Not allowed' });
+    const item = findOrderItem(order, itemId);
+    if (!item || String(item._id) !== String(itemId)) return res.status(404).json({ error: 'Item not found' });
+    if (!item.shippedSerial?.number) return res.status(400).json({ error: 'No serial number is needed for this item' });
+    if (item.status !== 'Delivered' || ['requested', 'approved', 'returned', 'partially_returned'].includes(item.returnStatus)) {
+      return res.status(400).json({ error: 'This item can’t be returned right now' });
+    }
+    const count = await SerialPhoto.countDocuments({ order: order._id, itemId: item._id, role: 'buyer' });
+    if (count >= MAX_BUYER_SERIAL_PHOTOS) return res.status(429).json({ error: 'Too many photos for this item. Type the serial number instead.' });
+
+    const img = decodeImage(req.body?.image);
+    if (img.error) return res.status(400).json({ error: img.error });
+    const read = req.body?.read === false ? null : await readSerialFromImage(img.buf, img.mime);
+    const photo = await SerialPhoto.create({
+      order: order._id, itemId: item._id, vendor: item.vendorId, role: 'buyer',
+      uploadedBy: req.user._id, mime: img.mime, size: img.buf.length, data: img.buf,
+      aiRead: read?.serial || '',
+    });
+    res.json({ photoId: String(photo._id), read });
+  } catch (err) {
+    console.error('Buyer serial photo error:', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
 router.post('/:id/items/:itemId/return-request', authMiddleware, async (req, res) => {
   const { id, itemId } = req.params;
   const { quantity, reason, reasonCategory } = req.body;
@@ -998,7 +1049,42 @@ router.post('/:id/items/:itemId/return-request', authMiddleware, async (req, res
       return res.status(400).json({ error: check.error });
     }
 
+    // Serial check: only when the seller recorded the serial they sent.
+    let returnSerial = null;
+    if (item.shippedSerial?.number) {
+      const number = cleanSerial(req.body?.serialNumber);
+      if (number.length < 3) {
+        return res.status(400).json({
+          code: 'SERIAL_REQUIRED',
+          error: 'Please enter the serial number of the item you’re returning. You’ll find it on the label, the box, or in the device’s settings (About).',
+        });
+      }
+      let photoId = null;
+      if (req.body?.serialPhotoId) {
+        if (!mongoose.Types.ObjectId.isValid(req.body.serialPhotoId)) return res.status(400).json({ error: 'Invalid photo' });
+        const photo = await SerialPhoto.findOne({ _id: req.body.serialPhotoId, order: order._id, itemId: item._id, role: 'buyer' }).select('_id');
+        if (!photo) return res.status(400).json({ error: 'Photo not found for this item' });
+        photoId = photo._id;
+      }
+      const match = serialsMatch(number, item.shippedSerial.number);
+      if (!match && req.body?.confirmSerialMismatch !== true) {
+        return res.status(409).json({
+          code: 'SERIAL_MISMATCH',
+          error: 'This serial number doesn’t match the item the seller sent. Please check it against the label on the item.',
+        });
+      }
+      const src = req.body?.serialSource;
+      returnSerial = {
+        number,
+        source: photoId && ['barcode', 'photo'].includes(src) ? src : 'typed',
+        photoId,
+        match,
+        recordedAt: new Date(),
+      };
+    }
+
     applyReturnRequest(order, item, quantity, reason, req.user._id, reasonCategory);
+    if (returnSerial) item.returnSerial = returnSerial;
 
     // =====================================================
     // RECALCULATE VENDOR STATUS
@@ -1055,6 +1141,8 @@ router.patch('/:id/request-return', authMiddleware, async (req, res) => {
         Number(item.returnRequestedQuantity || 0);
 
       if (availableQty <= 0) continue;
+      // Needs the serial check — only through the per-item return form.
+      if (item.shippedSerial?.number) continue;
 
       const check = validateReturnRequest(order, item, availableQty);
 
